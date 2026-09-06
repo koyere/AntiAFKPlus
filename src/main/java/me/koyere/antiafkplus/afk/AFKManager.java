@@ -114,6 +114,12 @@ public class AFKManager {
                 }
 
                 for (Player player : Bukkit.getOnlinePlayers()) {
+                    // v3.2.1: isolate each player's processing. A single failure here
+                    // (e.g. a COMMAND afk-action whose command throws) must never
+                    // propagate out of this repeating task — the scheduler would then
+                    // cancel it and freeze AFK detection server-wide until the next
+                    // restart, while unrelated tasks (like particles) keep running.
+                    try {
                     UUID uuid = player.getUniqueId();
 
                     if (player.hasPermission("antiafkplus.bypass")) {
@@ -269,6 +275,10 @@ public class AFKManager {
                             // Professional fix: Clear actioned state when player becomes active again
                             playersAlreadyActioned.remove(uuid);
                         }
+                    }
+                    } catch (Throwable t) {
+                        plugin.getLogger().warning("[AntiAFKPlus] AFK check failed for "
+                                + player.getName() + ": " + t.getMessage());
                     }
                 }
             };
@@ -763,8 +773,16 @@ public class AFKManager {
                     if (rawCmd != null && !rawCmd.isEmpty()) {
                         String cmd = rawCmd.replace("{player}", player.getName())
                                           .replace("{uuid}", player.getUniqueId().toString());
-                        plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), cmd);
-                        AFKLogger.logActivity(player.getName() + " AFK command executed: " + cmd);
+                        try {
+                            plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), cmd);
+                            AFKLogger.logActivity(player.getName() + " AFK command executed: " + cmd);
+                        } catch (Throwable t) {
+                            // A failing AFK-action command (unknown warp, missing plugin,
+                            // or the target command throwing) must not bubble up and cancel
+                            // the repeating AFK check task. Log it and carry on.
+                            plugin.getLogger().warning("[AntiAFKPlus] AFK-action command failed for "
+                                    + player.getName() + " ('" + cmd + "'): " + t.getMessage());
+                        }
                     }
                 }
                 break;

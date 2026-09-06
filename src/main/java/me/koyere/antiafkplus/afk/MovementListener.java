@@ -215,7 +215,8 @@ public class MovementListener implements Listener {
         boolean flyStateChange = detectFlyStateChange(player);
         
         // v2.4 NEW: Detect if movement is from manual keystroke or automatic (water current)
-        boolean isManualKeystroke = detectManualKeystroke(player, event);
+        KeystrokeSignal keystrokeSignal = detectManualKeystroke(player, event);
+        boolean isManualKeystroke = keystrokeSignal.appearsManual();
 
         // Update location data for pattern detection
         updatePlayerLocationData(player, event);
@@ -259,9 +260,15 @@ public class MovementListener implements Listener {
             }
             if (!recorded && isManualKeystroke) {
                 manager.onPlayerActivity(player, ActivityType.CUSTOM);
-                updateLastKeystrokeTime(player);
                 recorded = true;
-            } else if (recorded && isManualKeystroke) {
+            }
+            // v3.2.1 FIX: only a confirmed-manual signal (land movement/direction or head
+            // rotation) refreshes the keystroke timestamp. The in-water direction-change
+            // heuristic alone (appearsManual but not confirmedManual) must NOT refresh it —
+            // a small AFK pool can trigger that heuristic on its own every second, which
+            // previously kept re-arming PatternDetector's activity grace period forever
+            // and prevented confined-space/water-circle detection from ever running.
+            if (keystrokeSignal.confirmedManual()) {
                 updateLastKeystrokeTime(player);
             }
         }
@@ -459,6 +466,23 @@ public class MovementListener implements Listener {
 
     private boolean detectJumpActivity(Player player, PlayerMoveEvent event) {
         if (event.getTo() == null) return false;
+
+        // v3.2.1 FIX: water buoyancy oscillates the player's Y coordinate up and down
+        // in a steady cycle, and isOnGround() can still report true while doing so
+        // (e.g. standing on a pool's floor or a solid center block). That satisfied
+        // the "isJumping" check below every bobbing cycle without any spacebar input.
+        //
+        // Bug report confirmed via debug log: a player idling in a small AFK pool
+        // logged a false jump roughly every 6 seconds. Each one refreshed
+        // lastJumpTime, which PatternDetector's activity grace period reads as proof
+        // a real human is present — so it kept skipping analysis and resetting
+        // pattern-violation progress back down before it could reach the configured
+        // max, exactly like the water-current keystroke bug fixed earlier in 3.2.1.
+        // Buoyancy alone moves the player, so in-water vertical movement is never a
+        // meaningful "jump" signal for AFK detection either way.
+        if (player.isInWater() || player.isSwimming()) {
+            return false;
+        }
 
         UUID uuid = player.getUniqueId();
         long currentTime = System.currentTimeMillis();
@@ -704,9 +728,9 @@ public class MovementListener implements Listener {
      * @param event The movement event
      * @return true if movement appears to be from manual input
      */
-    private boolean detectManualKeystroke(Player player, PlayerMoveEvent event) {
+    private KeystrokeSignal detectManualKeystroke(Player player, PlayerMoveEvent event) {
         if (event.getTo() == null || event.getFrom() == null) {
-            return false;
+            return new KeystrokeSignal(false, false);
         }
 
         UUID uuid = player.getUniqueId();
@@ -722,22 +746,40 @@ public class MovementListener implements Listener {
         // Get previous movement data for direction-change analysis
         PlayerLocationData locationData = lastLocationData.get(uuid);
         if (locationData == null || locationData.locationHistory.isEmpty()) {
-            return !inWater; // No history: trust land movement, distrust water movement
+            // No history: trust land movement, distrust water movement. Equally reliable
+            // in both directions here, since there is no direction-change data yet.
+            boolean manual = !inWater;
+            return new KeystrokeSignal(manual, manual);
         }
 
-        boolean appearsManual = false;
+        boolean landSignal = false;
+        boolean waterDirectionSignal = false;
 
         // 1. Velocity-based detection (land only).
         //    Water currents routinely exceed any reasonable velocity threshold, so velocity
         //    alone is NOT a reliable indicator of deliberate key presses when in water.
         if (!inWater && horizontalVelocity > microMovementThreshold) {
-            appearsManual = true;
+            landSignal = true;
         }
 
         // 2. Direction-change analysis.
         //    Manual players change direction unpredictably; water currents are smoother.
         //    We require a higher threshold in water (pools redirect players at corners,
         //    generating spurious direction changes that must not be mistaken for manual input).
+        //
+        //    v3.2.1 FIX: in a small AFK pool (e.g. 3x3 with a solid center block), the
+        //    water current bounces the player off the same corners every second. That
+        //    produces a direction-change ratio comfortably above the 0.8 threshold on
+        //    almost every sample, which used to be treated exactly like a real keystroke.
+        //    Bug report confirmed via debug log: a player idling in such a pool logged
+        //    dozens of "manual=true" detections purely from this branch, each one
+        //    refreshing lastKeystrokeTime and re-arming PatternDetector's activity grace
+        //    period — so PatternDetector's confined-space/water-circle checks (the
+        //    system actually designed to catch AFK pools) never got to run, even after
+        //    10+ minutes. This branch is now tracked separately from land movement: it
+        //    still counts as weak "activity" for the base movement timer (unchanged;
+        //    that timer is already reset by ordinary water push regardless), but it can
+        //    no longer refresh the keystroke timestamp that suppresses pattern analysis.
         if (locationData.locationHistory.size() >= 3) {
             int histSize = locationData.locationHistory.size();
             List<LocationSnapshot> recent = locationData.locationHistory.subList(
@@ -745,26 +787,47 @@ public class MovementListener implements Listener {
             double directionChanges = calculateDirectionChanges(recent);
             double threshold = inWater ? 0.8 : 0.5;
             if (directionChanges > threshold) {
-                appearsManual = true;
+                if (inWater) {
+                    waterDirectionSignal = true;
+                } else {
+                    landSignal = true;
+                }
             }
         }
 
         // 3. Head rotation is always a strong manual signal and is handled separately
         //    in the onPlayerMove block above (it also calls updateLastKeystrokeTime).
-        //    We re-check here only to set appearsManual so the caller's logic stays correct.
-        if (detectHeadRotation(player, event)) {
-            appearsManual = true;
-        }
+        //    We re-check here only so the caller's activity-recording logic stays correct.
+        boolean headRotation = detectHeadRotation(player, event);
+
+        boolean appearsManual = landSignal || waterDirectionSignal || headRotation;
+        // Only land velocity/direction and head rotation are trusted enough to refresh
+        // the keystroke timestamp. The in-water direction-change signal is excluded —
+        // see the comment above.
+        boolean confirmedManual = landSignal || headRotation;
 
         // Debug logging
         AntiAFKPlus plugin = AntiAFKPlus.getInstance();
         if (plugin != null && plugin.getConfigManager().isDebugEnabled() && horizontalVelocity > 0.05) {
             plugin.getLogger().info(String.format(
-                "[DEBUG_Keystroke] %s: vel=%.3f, inWater=%s, manual=%s",
-                player.getName(), horizontalVelocity, inWater, appearsManual));
+                "[DEBUG_Keystroke] %s: vel=%.3f, inWater=%s, manual=%s, confirmed=%s",
+                player.getName(), horizontalVelocity, inWater, appearsManual, confirmedManual));
         }
 
-        return appearsManual;
+        return new KeystrokeSignal(appearsManual, confirmedManual);
+    }
+
+    /**
+     * Result of {@link #detectManualKeystroke(Player, PlayerMoveEvent)}.
+     *
+     * @param appearsManual   whether the movement looks like it came from player input at all
+     *                        (used only to record weak {@code ActivityType.CUSTOM} activity)
+     * @param confirmedManual whether the signal is trusted enough to refresh the keystroke
+     *                        timestamp that feeds {@code PatternDetector}'s activity grace
+     *                        period. Excludes the in-water direction-change heuristic, which
+     *                        a small AFK pool can trigger on its own without any real input.
+     */
+    private record KeystrokeSignal(boolean appearsManual, boolean confirmedManual) {
     }
     
     /**

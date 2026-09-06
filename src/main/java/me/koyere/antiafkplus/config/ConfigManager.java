@@ -417,12 +417,39 @@ public class ConfigManager {
             this.afkWarningTimes = new ArrayList<>();
         }
 
+        // Permission-based AFK times.
+        //
+        // Bukkit/Spigot ALWAYS expands dotted keys into nested sections when a config
+        // loads: "antiafkplus.time.vip" becomes antiafkplus -> time -> vip, even when
+        // the key is quoted in config.yml. A hand-written nested layout therefore
+        // produces the exact same structure:
+        //     permission-times:
+        //       antiafkplus:
+        //         time:
+        //           vip: 120
+        //
+        // Reading with getKeys(false) only saw the top-level "antiafkplus" node, which
+        // is not a real permission, so EVERY player fell back to default-afk-time and
+        // permission-times never took effect. We now read the section deeply
+        // (getKeys(true)) and keep only the numeric leaf nodes, rebuilding the full
+        // dotted permission node (e.g. "antiafkplus.time.vip") from the path.
         this.permissionTimes = new HashMap<>();
         ConfigurationSection permTimesSection = config.getConfigurationSection("permission-times");
         if (permTimesSection != null) {
-            for (String key : permTimesSection.getKeys(false)) {
-                if (key != null && !key.trim().isEmpty()) {
-                    int time = permTimesSection.getInt(key, this.defaultAfkTime);
+            for (String key : permTimesSection.getKeys(true)) {
+                if (key == null || key.trim().isEmpty()) {
+                    continue;
+                }
+                // Skip intermediate nodes (e.g. "antiafkplus", "antiafkplus.time").
+                if (permTimesSection.isConfigurationSection(key)) {
+                    continue;
+                }
+                // Only accept numeric leaves; ignore stray strings/booleans.
+                if (!permTimesSection.isInt(key) && !permTimesSection.isLong(key) && !permTimesSection.isDouble(key)) {
+                    continue;
+                }
+                int time = permTimesSection.getInt(key, this.defaultAfkTime);
+                if (time > 0) {
                     this.permissionTimes.put(key.trim(), time);
                 }
             }
