@@ -1,5 +1,5 @@
 # ===============================================================================
-#                        AntiAFKPlus v3.2.1 Premium
+#                        AntiAFKPlus v3.3.1 Premium
 #                           Configuration File
 # ===============================================================================
 #
@@ -9,7 +9,7 @@
 # ===============================================================================
 
 # Configuration version (DO NOT MODIFY)
-version: "3.2.1"
+version: "3.3.1"
 
 # ===============================================================================
 #  MODULE SYSTEM
@@ -30,6 +30,10 @@ modules:
   # Detects AFK pools, water circles, confined spaces, repetitive movement.
   pattern-detection:
     enabled: true
+    # Per-player exceptions (permissions):
+    #   antiafkplus.bypass.patterns   -> never analyzed. In an AFK pool such a player never shows as AFK.
+    #   antiafkplus.patterns.markonly -> analyzed and marked AFK, but the AFK action/stages are NOT run.
+    #                                    Use it to let a rank idle in an AFK pool while still showing as AFK.
 
     # Sensitivity thresholds (higher = fewer false positives)
     water-circle-radius: 5.0           # blocks (2.0 - 8.0)
@@ -138,6 +142,8 @@ max-afk-duration-seconds: 600
 #   NONE             - Do nothing (disable AFK action entirely)
 #   GAMEMODE         - Change the player's gamemode (requires "gamemode" field)
 #   COMMAND          - Execute a console command (requires "command" field)
+#   TRANSFER_SERVER  - Send the player to another BungeeCord/Velocity server
+#                      (requires "server", or server-transfer.target-server)
 #
 # Examples:
 #   # Kick players (default behavior):
@@ -173,11 +179,116 @@ afk-action:
   teleport-location: ""
   gamemode: "SPECTATOR"
   command: ""
+  server: ""
   # Worlds where players will be marked as AFK (tab list, visual effects)
   # but will NOT be teleported/kicked. Useful for spawn worlds where you
   # want the AFK tag but don't want to move players.
   exempt-worlds: []
   # Example: exempt-worlds: ["world_spawn", "hub"]
+
+  # ---------------------------------------------------------------------------
+  #  STAGED (INCREMENTAL) ACTIONS  -  optional
+  # ---------------------------------------------------------------------------
+  # Define an escalating timeline instead of one single action. Useful when you
+  # want to warn first and only punish later, for example:
+  #   5 minutes  -> warn the player
+  #   10 minutes -> send them to spawn
+  #   20 minutes -> move them to the lobby server
+  #
+  # HOW IT WORKS
+  #   * "after-seconds" is counted from the player's LAST ACTIVITY, not from the
+  #     moment they were flagged AFK. So the numbers are absolute idle times and
+  #     "default-afk-time" does NOT hold the timeline back (see stage-settings).
+  #   * Each stage fires at most ONCE per session. Any activity resets the whole
+  #     timeline.
+  #   * Stages are executed in ascending time order, whatever order you list them.
+  #   * While this list has at least one valid entry, "type" above is IGNORED.
+  #     Delete or comment out the list to go back to the single-action behavior.
+  #   * A stage with no "type" is a safe notification stage: it sends its message
+  #     and runs its commands without kicking anyone.
+  #   * MARK_AFK_ONLY can be used at ANY point, including first. It flags the
+  #     player as AFK (so %antiafkplus_status% and any AFK tag turn on) and the
+  #     timeline keeps running, so later stages still fire. Players flagged this
+  #     way are also exempt from "max-afk-duration-seconds" above, which only
+  #     governs voluntary /afk sessions.
+  #
+  # PER-STAGE KEYS
+  #   after-seconds      (required) idle seconds that trigger this stage
+  #   type               optional, any value from the action list above
+  #   message            optional, sent to the player ('&' color codes work)
+  #   command            optional, one console command
+  #   commands           optional, a list of console commands
+  #   teleport-location  required by TELEPORT       ("world,x,y,z[,yaw,pitch]")
+  #   gamemode           required by GAMEMODE       (SURVIVAL/CREATIVE/ADVENTURE/SPECTATOR)
+  #   server             required by TRANSFER_SERVER
+  #   warnings           optional, countdown seconds BEFORE this stage fires,
+  #                      e.g. [60, 30, 10]. Sends the same chat + title warning
+  #                      the global "afk-warnings" list uses, but aimed at THIS
+  #                      stage, so it stays correct whatever default-afk-time is.
+  #                      Values must be greater than 0 and below after-seconds.
+  #   warning-message    optional, replaces the countdown text for this stage
+  #                      ({seconds} is substituted)
+  #   permission         optional, restricts the stage to players holding this
+  #                      permission node. Prefix with "!" to target players who
+  #                      do NOT have it. Omit it and the stage applies to everyone.
+  #
+  # BRANCHING BY RANK WITH "permission"
+  #   Two stages at the same after-seconds, one for each side of a permission,
+  #   let a single timeline behave differently per rank:
+  #
+  #   stages:
+  #     - after-seconds: 300
+  #       permission: "myserver.afk.allowed"   # ranks allowed to idle
+  #       type: "MARK_AFK_ONLY"                # just flag them, never move them
+  #     - after-seconds: 300
+  #       permission: "!myserver.afk.allowed"  # everyone else
+  #       type: "COMMAND"
+  #       command: "spawn {player}"
+  #
+  #   A stage that does not apply to a player is skipped silently - its message
+  #   and its countdown are skipped too, so the other branch never leaks text.
+  #   The check happens when the stage comes due, once per session.
+  #
+  # Placeholders available in message/commands: {player}, {uuid}, {world}
+  #
+  # Migrating from an older plugin that used "executeAfter"? That key name is
+  # accepted as an alias for "after-seconds".
+  #
+  # Example (uncomment to enable):
+  # stages:
+  #   - after-seconds: 300           # 5 min: warning only, nothing happens
+  #     message: "&eYou look AFK. You will be moved to spawn in 5 minutes."
+  #   - after-seconds: 600           # 10 min: run console commands
+  #     type: "COMMAND"
+  #     commands:
+  #       - "spawn {player}"
+  #       - "say {player} was sent to spawn for being AFK"
+  #   - after-seconds: 1200          # 20 min: move to another server,
+  #     type: "TRANSFER_SERVER"      #         with a 60/30/10s countdown first
+  #     server: "lobby"
+  #     message: "&7Moving you to the lobby..."
+  #     warnings: [60, 30, 10]
+  #     warning-message: "&cMoving you to the lobby in {seconds}s"
+
+  # ---------------------------------------------------------------------------
+  #  STAGE BEHAVIOR
+  # ---------------------------------------------------------------------------
+  # Only relevant when "stages" above is in use.
+  stage-settings:
+    # true  (recommended) The timeline runs purely on idle time. A first stage at
+    #       300s fires at 300s idle even if default-afk-time is 600.
+    # false The timeline only STARTS once default-afk-time has flagged the player
+    #       AFK. Any stage scheduled below that threshold then fires all at once
+    #       on the first check after the flag.
+    independent-timing: true
+
+    # The global "afk-warnings" list below counts down towards default-afk-time,
+    # which is unrelated to when your stages actually do something - so it is
+    # suppressed by default to avoid confusing double messaging.
+    # true  Keep the classic countdown (chat + title) alongside your stages.
+    # false Players only see what your stages define. Use a stage's own
+    #       "warnings" key when you want a countdown before a specific stage.
+    keep-default-warnings: false
 
 # ===============================================================================
 #  WARNINGS AND TIMEOUTS
@@ -215,7 +326,29 @@ disabled-worlds: []
 
 debug: false
 block-pickup-while-afk: true
+
+# Chat broadcast when a player goes AFK or comes back ("X is now AFK").
 broadcast-afk-state-changes: true
+
+# Console lines when a player goes AFK, comes back or gets an AFK warning.
+# Set to false to keep them out of the console. They are still shown while
+# "debug" is true. AFK kicks are always logged.
+log-afk-state-changes: true
+
+# Large on-screen title/subtitle shown to the player who runs /afk.
+# Set to false to keep only the chat feedback above.
+# The texts themselves live in languages/<lang>.yml as manual-afk-title-on,
+# manual-afk-subtitle-on, manual-afk-title-off and manual-afk-subtitle-off.
+afk-command-titles: true
+
+# ===============================================================================
+#  NIGHT SKIPPING
+# ===============================================================================
+# When true, AFK players do not count toward the players needed to skip the night
+# (this also applies to the "playersSleepingPercentage" gamerule). They count again
+# as soon as they are no longer AFK. At least one player must still be in bed.
+# Players already excluded by another plugin (vanish, EssentialsX) are left as they are.
+ignore-afk-players-for-sleep: false
 
 # ===============================================================================
 #  MOVEMENT DETECTION
@@ -575,10 +708,31 @@ analytics:
 # ===============================================================================
 
 internationalization:
+  # Language used for ALL plugin messages. Must match a file in the "languages"
+  # folder without the .yml extension (e.g. "de" -> languages/de.yml).
+  # You can drop in your own file, for example languages/nl.yml, and set it here.
   default-language: "en"
-  auto-detect-language: true
+
+  # false (default) - every player sees "default-language" above.
+  # true            - a few strings are instead resolved from each player's own
+  #                   Minecraft client locale: the %antiafkplus_status%
+  #                   placeholder, /afk status, the player-protection notices and
+  #                   the API. Everything else (AFK broadcasts, warnings, kick
+  #                   messages) always uses "default-language".
+  #                   So with true, a player on an English client keeps seeing the
+  #                   English placeholder even when default-language is "de".
+  #                   Only enable it if you really want per-client languages.
+  auto-detect-language: false
+
+  # When a key is missing from the selected language, fall back to default-language.
   fallback-to-default: true
+
+  # Cache resolved messages in memory. Leave true; /afkplus reload clears the cache.
   cache-messages: true
+
+  # WARNING: when true, the 10 bundled language files are OVERWRITTEN with the
+  # versions inside the JAR on every startup, so any edits you made to them are
+  # lost. Keep it false. Your own files (e.g. nl.yml) are never touched.
   development-mode: false
 
 # ===============================================================================
@@ -657,6 +811,22 @@ integrations:
       - "%antiafkplus_credits%"
       - "%antiafkplus_credits_rank%"
 
+  # WorldGuard region flags.
+  #
+  # Set "enabled: true" and RESTART the server (not /reload) to register the flags.
+  # WorldGuard locks its flag registry while the server boots, so the flags can
+  # only be created during startup - a config reload is not enough.
+  #
+  # Once registered they are set like any other WorldGuard flag:
+  #   /region flag <region> afk-allowed allow     -> AFK is fine here, no kick/teleport
+  #   /region flag <region> afk-allowed deny      -> normal AFK action applies
+  #   /region flag <region> afk-timeout 900       -> this region uses a 900s timeout
+  #   /region flag <region> afk-rewards deny      -> no AFK rewards inside this region
+  #
+  # A flag you never set has NO effect: the plugin falls back to config.yml.
+  # afk-timeout overrides both permission-times and default-afk-time.
+  # The "region-flags" list below is informational; the three flags are always
+  # registered together.
   worldguard:
     enabled: false
     region-flags:

@@ -97,7 +97,7 @@ public class AutoClickListener implements Listener {
 
             switch (this.autoclickAction) {
                 case "SET_AFK":
-                    afkManager.forceSetManualAFKState(player, true);
+                    afkManager.forceSetManualAFKState(player, true, "autoclick detection");
                     String setAfkMsg = configManager.getMessageAutoclickSetAfk();
                     if (setAfkMsg != null && !setAfkMsg.trim().isEmpty()) {
                         player.sendMessage(setAfkMsg);

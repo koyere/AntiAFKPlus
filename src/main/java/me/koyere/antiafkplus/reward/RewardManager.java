@@ -140,6 +140,13 @@ public class RewardManager implements Listener {
                 continue;
             }
 
+            // WorldGuard 'afk-rewards' region flag set to DENY blocks rewards in this region.
+            // Unset (null) and ALLOW both leave the existing behavior untouched, so servers
+            // without WorldGuard are unaffected.
+            if (areRewardsDeniedByRegion(player)) {
+                continue;
+            }
+
             long afkMinutes = (now - afkStartTimes.get(uuid)) / 60_000L;
             Set<Integer> fired = firedThresholds.computeIfAbsent(uuid, k -> new HashSet<>());
 
@@ -163,6 +170,19 @@ public class RewardManager implements Listener {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the player's current region explicitly denies AFK rewards.
+     *
+     * @return true only when an applicable WorldGuard region sets {@code afk-rewards} to DENY
+     */
+    private boolean areRewardsDeniedByRegion(Player player) {
+        var wg = plugin.getWorldGuardIntegration();
+        if (wg == null || !wg.areFlagsAvailable()) {
+            return false;
+        }
+        return Boolean.FALSE.equals(wg.areAfkRewardsAllowedAt(player.getLocation()));
     }
 
     private List<String> getSortedIntervalKeys() {

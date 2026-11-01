@@ -310,7 +310,7 @@ public class AntiAFKActivityDetector implements Listener {
     private void handlePatternDetectionResult(Player player, PlayerAFKPatternDetectedEvent event) {
         switch (event.getSuggestedAction()) {
             case FORCE_AFK:
-                afkManager.forceSetManualAFKState(player, true);
+                afkManager.forceSetManualAFKState(player, true, "pattern detection");
                 if (event.getCustomMessage() != null && !event.getCustomMessage().trim().isEmpty()) {
                     player.sendMessage(event.getCustomMessage());
                 }

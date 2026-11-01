@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.bukkit.ChatColor;
 import org.bukkit.configuration.ConfigurationSection;
@@ -17,6 +18,26 @@ import me.koyere.antiafkplus.AntiAFKPlus;
  * configuration (config.yml) and localized messages via language files.
  */
 public class ConfigManager {
+
+    /**
+     * Canonical set of AFK action types accepted by the runtime action pipeline
+     * ({@code AFKManager#applyGlobalAction} / {@code AFKManager#applyZoneAction} /
+     * {@code AFKManager#resolveStageAction}), including the documented aliases
+     * {@code MARK} and {@code TRANSFER}.
+     *
+     * <p>This MUST stay in sync with {@code PlayerAFKKickEvent.KickAction}. Before v3.3 the
+     * validator only knew about KICK / TELEPORT / MARK_AFK_ONLY / NONE, so perfectly valid
+     * setups using {@code COMMAND}, {@code GAMEMODE} or {@code TRANSFER_SERVER} logged a
+     * misleading "Unknown afk-action.type ... Defaulting to KICK." warning on every startup and
+     * reload while the action actually executed correctly.</p>
+     */
+    private static final Set<String> VALID_AFK_ACTIONS = Set.of(
+            "KICK", "TELEPORT", "GAMEMODE", "COMMAND",
+            "MARK_AFK_ONLY", "MARK", "TRANSFER_SERVER", "TRANSFER", "NONE");
+
+    /** Human-readable action list used in validation warning messages. */
+    private static final String VALID_AFK_ACTIONS_DISPLAY =
+            "KICK, TELEPORT, GAMEMODE, COMMAND, MARK_AFK_ONLY, TRANSFER_SERVER, NONE";
 
     private final AntiAFKPlus plugin;
     private FileConfiguration config; // For config.yml
@@ -31,6 +52,9 @@ public class ConfigManager {
     private boolean blockPickupWhileAFK;
     private boolean autoclickDetectionEnabled;
     private boolean broadcastAfkStateChanges;
+    private boolean afkCommandTitlesEnabled;
+    private boolean afkIgnoredForSleep;
+    private boolean logAfkStateChanges;
 
     // Pattern detection module toggle (single source of truth)
     private boolean patternDetectionModuleEnabled;
@@ -149,6 +173,12 @@ public class ConfigManager {
         this.debugEnabled = config.getBoolean("debug", false);
         this.blockPickupWhileAFK = config.getBoolean("block-pickup-while-afk", true);
         this.broadcastAfkStateChanges = config.getBoolean("broadcast-afk-state-changes", true);
+        // Defaults to true so servers that never touch this key keep the pre-3.3 behavior.
+        this.afkCommandTitlesEnabled = config.getBoolean("afk-command-titles", true);
+        // Opt-in: defaults to false so upgrading never changes how a server skips the night.
+        this.afkIgnoredForSleep = config.getBoolean("ignore-afk-players-for-sleep", false);
+        // Defaults to true so servers that never touch this key keep logging as before.
+        this.logAfkStateChanges = config.getBoolean("log-afk-state-changes", true);
 
         // Module-level toggles for pattern detection (single source of truth)
         loadPatternDetectionModuleSettings();
@@ -575,6 +605,36 @@ public class ConfigManager {
         return broadcastAfkStateChanges;
     }
 
+    /**
+     * Whether {@code /afk} shows the large on-screen title/subtitle.
+     *
+     * <p>Config key {@code afk-command-titles}, default {@code true}. Independent of
+     * {@link #shouldBroadcastAFKStateChanges()}, which only governs the chat broadcast, so a server
+     * can keep one and drop the other.</p>
+     */
+    public boolean isAfkCommandTitlesEnabled() {
+        return afkCommandTitlesEnabled;
+    }
+
+    /**
+     * Whether AFK players are left out of the sleeping-player count used to skip the night.
+     *
+     * <p>Config key {@code ignore-afk-players-for-sleep}, default {@code false}.</p>
+     */
+    public boolean isAfkIgnoredForSleep() {
+        return afkIgnoredForSleep;
+    }
+
+    /**
+     * Whether AFK state changes (enter, exit, warnings) are written to the console.
+     *
+     * <p>Config key {@code log-afk-state-changes}, default {@code true}. When false these lines
+     * are still written while {@code debug} is enabled. AFK kicks are always logged.</p>
+     */
+    public boolean shouldLogAFKStateChanges() {
+        return logAfkStateChanges;
+    }
+
     public String getListCommandPermission() {
         return listCommandPermission;
     }
@@ -907,36 +967,25 @@ public class ConfigManager {
         }
 
         // Validate global afk-action
-        String globalAction = config.getString("afk-action.type", "KICK");
-        if (globalAction != null) {
-            String normalized = globalAction.trim().toUpperCase();
-            if (!normalized.equals("KICK") && !normalized.equals("TELEPORT")
-                    && !normalized.equals("MARK_AFK_ONLY") && !normalized.equals("NONE")) {
-                plugin.getLogger().warning("Unknown afk-action.type: '" + globalAction
-                        + "'. Valid values: KICK, TELEPORT, MARK_AFK_ONLY, NONE. Defaulting to KICK.");
-            }
-            if ("TELEPORT".equals(normalized)) {
-                String teleportLoc = config.getString("afk-action.teleport-location", "");
-                if (teleportLoc == null || teleportLoc.trim().isEmpty()) {
-                    plugin.getLogger().warning("afk-action.type is TELEPORT but afk-action.teleport-location is empty! "
-                            + "Players will be teleported to world spawn. Set a location like: \"world,100,64,200\"");
-                }
-            }
-        }
+        validateActionBlock("afk-action.type", config.getString("afk-action.type", "KICK"),
+                "afk-action", "teleport-location", "command", "gamemode");
+
+        // Validate staged (incremental) afk-action.stages entries
+        validateActionStages();
 
         // Validate zone-management configuration
         if (config.getBoolean("zone-management.enabled", false)) {
             var zonesSection = config.getConfigurationSection("zone-management.zones");
             if (zonesSection != null) {
                 for (String zoneName : zonesSection.getKeys(false)) {
-                    String kickAction = config.getString("zone-management.zones." + zoneName + ".kick-action", "KICK");
-                    if ("TELEPORT".equalsIgnoreCase(kickAction)) {
-                        String loc = config.getString("zone-management.zones." + zoneName + ".teleport-location", "");
-                        if (loc == null || loc.trim().isEmpty()) {
-                            plugin.getLogger().warning("Zone '" + zoneName + "' has kick-action TELEPORT but no teleport-location! "
-                                    + "Players will be teleported to world spawn.");
-                        }
+                    String base = "zone-management.zones." + zoneName;
+                    // Zones without an explicit kick-action are pure "AFK allowed" zones
+                    // (e.g. the default afk-pool). Do not validate an action they never use.
+                    if (!config.contains(base + ".kick-action")) {
+                        continue;
                     }
+                    validateActionBlock(base + ".kick-action", config.getString(base + ".kick-action", "KICK"),
+                            base, "teleport-location", "command", "gamemode");
                 }
             }
         }
@@ -964,17 +1013,274 @@ public class ConfigManager {
     }
 
     /**
+     * Validates a single action declaration (global, staged or zone-scoped).
+     *
+     * <p>Only logs; never mutates configuration. Checks that the type is recognised and that the
+     * companion field the chosen type depends on is actually present.</p>
+     *
+     * @param typePath        full config path of the type key, used in log messages
+     * @param rawAction       the raw configured value
+     * @param dataBasePath    config path that holds the companion fields
+     * @param teleportKey     key name holding the teleport destination
+     * @param commandKey      key name holding the console command
+     * @param gamemodeKey     key name holding the gamemode
+     */
+    private void validateActionBlock(String typePath, String rawAction, String dataBasePath,
+                                    String teleportKey, String commandKey, String gamemodeKey) {
+        if (rawAction == null || rawAction.trim().isEmpty()) {
+            return;
+        }
+        String normalized = rawAction.trim().toUpperCase();
+
+        if (!VALID_AFK_ACTIONS.contains(normalized)) {
+            plugin.getLogger().warning("Unknown " + typePath + ": '" + rawAction
+                    + "'. Valid values: " + VALID_AFK_ACTIONS_DISPLAY + ". Defaulting to KICK.");
+            return;
+        }
+
+        switch (normalized) {
+            case "TELEPORT" -> {
+                String loc = config.getString(dataBasePath + "." + teleportKey, "");
+                if (loc == null || loc.trim().isEmpty()) {
+                    plugin.getLogger().warning(typePath + " is TELEPORT but " + dataBasePath + "."
+                            + teleportKey + " is empty! Players will be teleported to world spawn. "
+                            + "Set a location like: \"world,100,64,200\"");
+                }
+            }
+            case "COMMAND" -> {
+                String cmd = config.getString(dataBasePath + "." + commandKey, "");
+                boolean hasList = !config.getStringList(dataBasePath + ".commands").isEmpty();
+                if ((cmd == null || cmd.trim().isEmpty()) && !hasList) {
+                    plugin.getLogger().warning(typePath + " is COMMAND but " + dataBasePath + "."
+                            + commandKey + " is empty! No command will be executed. "
+                            + "Set a command like: \"spawn {player}\"");
+                }
+            }
+            case "GAMEMODE" -> {
+                String gm = config.getString(dataBasePath + "." + gamemodeKey, "");
+                if (gm == null || gm.trim().isEmpty()) {
+                    plugin.getLogger().warning(typePath + " is GAMEMODE but " + dataBasePath + "."
+                            + gamemodeKey + " is empty! Defaulting to SPECTATOR.");
+                } else {
+                    try {
+                        org.bukkit.GameMode.valueOf(gm.trim().toUpperCase());
+                    } catch (IllegalArgumentException e) {
+                        plugin.getLogger().warning("Invalid gamemode '" + gm + "' at " + dataBasePath + "."
+                                + gamemodeKey + "! Valid values: SURVIVAL, CREATIVE, ADVENTURE, SPECTATOR.");
+                    }
+                }
+            }
+            case "TRANSFER_SERVER", "TRANSFER" -> {
+                String server = config.getString(dataBasePath + ".transfer-server",
+                        config.getString(dataBasePath + ".server",
+                                config.getString("server-transfer.target-server", "")));
+                if (server == null || server.trim().isEmpty()) {
+                    plugin.getLogger().warning(typePath + " is TRANSFER_SERVER but no target server is set! "
+                            + "Set " + dataBasePath + ".server or server-transfer.target-server.");
+                }
+            }
+            default -> { /* KICK / MARK_AFK_ONLY / MARK / NONE need no companion field */ }
+        }
+    }
+
+    /**
+     * Validates the optional staged action list ({@code afk-action.stages}).
+     *
+     * <p>Each entry must declare a positive {@code after-seconds}. Entries are expected to be
+     * strictly increasing; duplicates or non-monotonic values are reported because the runtime
+     * sorts them and would otherwise silently change the operator's intended order.</p>
+     */
+    private void validateActionStages() {
+        List<?> rawStages = config.getList("afk-action.stages");
+        if (rawStages == null || rawStages.isEmpty()) {
+            // Flag settings that only mean something together with a stage list, so operators do
+            // not sit waiting on a timeline that was never defined.
+            if (config.contains("afk-action.stage-settings")
+                    && !config.getBoolean("afk-action.stage-settings.independent-timing", true)) {
+                plugin.getLogger().warning("afk-action.stage-settings is configured but "
+                        + "afk-action.stages is empty, so it has no effect.");
+            }
+            return;
+        }
+
+        int index = 0;
+        int previousAfter = Integer.MIN_VALUE;
+        for (Object raw : rawStages) {
+            index++;
+            String label = "afk-action.stages[" + index + "]";
+
+            Map<?, ?> stage = toStageMap(raw);
+            if (stage == null) {
+                plugin.getLogger().warning(label + " is not a valid stage definition and will be ignored. "
+                        + "Each stage must be a YAML mapping with at least 'after-seconds' plus one of "
+                        + "'type', 'message' or 'command'.");
+                continue;
+            }
+
+            Object afterRaw = stage.containsKey("after-seconds") ? stage.get("after-seconds")
+                    : stage.get("executeAfter");
+            int after = afterRaw instanceof Number number ? number.intValue() : -1;
+            if (after <= 0) {
+                plugin.getLogger().warning(label + " has a missing or invalid 'after-seconds' value "
+                        + "(must be a positive number of seconds). This stage will be ignored.");
+                continue;
+            }
+            if (after <= previousAfter) {
+                plugin.getLogger().warning(label + " has after-seconds=" + after
+                        + " which is not greater than the previous stage (" + previousAfter
+                        + "). Stages are executed in ascending time order regardless of list order.");
+            }
+            previousAfter = Math.max(previousAfter, after);
+
+            // Per-stage countdown values must sit strictly inside this stage's own window,
+            // otherwise the warning would be due before the previous stage even ran.
+            Object warningsRaw = stage.get("warnings");
+            if (warningsRaw != null) {
+                if (!(warningsRaw instanceof List<?> warningList)) {
+                    plugin.getLogger().warning(label + ".warnings must be a list of seconds, "
+                            + "for example: warnings: [60, 30, 10]");
+                } else {
+                    for (Object entry : warningList) {
+                        if (!(entry instanceof Number warnNumber)) {
+                            plugin.getLogger().warning(label + ".warnings contains a non-numeric value '"
+                                    + entry + "', which will be ignored.");
+                            continue;
+                        }
+                        int seconds = warnNumber.intValue();
+                        if (seconds <= 0 || seconds >= after) {
+                            plugin.getLogger().warning(label + ".warnings value " + seconds
+                                    + " is outside this stage's window (must be > 0 and < after-seconds="
+                                    + after + ") and will be ignored.");
+                        }
+                    }
+                }
+            }
+
+            // Optional permission gate. "!node" is the negated form.
+            Object permissionRaw = stage.get("permission");
+            if (permissionRaw != null) {
+                String permission = permissionRaw.toString().trim();
+                String node = permission.startsWith("!") ? permission.substring(1).trim() : permission;
+                if (node.isEmpty()) {
+                    plugin.getLogger().warning(label + ".permission is blank"
+                            + (permission.startsWith("!") ? " after the '!' prefix" : "")
+                            + " and will be ignored, so the stage applies to everyone.");
+                } else if (node.contains(" ")) {
+                    plugin.getLogger().warning(label + ".permission '" + permission
+                            + "' contains a space; permission nodes never do, so this will match nobody.");
+                }
+            }
+
+            Object typeRaw = stage.get("type");
+            String type = typeRaw != null ? typeRaw.toString().trim().toUpperCase() : "";
+            boolean hasMessage = stage.get("message") != null;
+            boolean hasCommands = stage.get("command") != null || stage.get("commands") != null;
+            boolean hasWarnings = warningsRaw != null;
+
+            if (type.isEmpty()) {
+                // A stage with only a message/command/countdown and no type is valid: it is a pure
+                // notification stage and behaves as NONE.
+                if (!hasMessage && !hasCommands && !hasWarnings) {
+                    plugin.getLogger().warning(label
+                            + " has no 'type', 'message', 'command' or 'warnings' and does nothing.");
+                }
+                continue;
+            }
+
+            if (!VALID_AFK_ACTIONS.contains(type)) {
+                plugin.getLogger().warning("Unknown " + label + ".type: '" + typeRaw
+                        + "'. Valid values: " + VALID_AFK_ACTIONS_DISPLAY + ". This stage will be ignored.");
+                continue;
+            }
+
+            switch (type) {
+                case "TELEPORT" -> {
+                    Object loc = stage.get("teleport-location");
+                    if (loc == null || loc.toString().trim().isEmpty()) {
+                        plugin.getLogger().warning(label + " is TELEPORT but has no 'teleport-location'. "
+                                + "Players will be teleported to world spawn.");
+                    }
+                }
+                case "COMMAND" -> {
+                    if (!hasCommands) {
+                        plugin.getLogger().warning(label + " is COMMAND but has no 'command' or 'commands'. "
+                                + "Nothing will be executed.");
+                    }
+                }
+                case "GAMEMODE" -> {
+                    Object gm = stage.get("gamemode");
+                    if (gm == null || gm.toString().trim().isEmpty()) {
+                        plugin.getLogger().warning(label + " is GAMEMODE but has no 'gamemode'. "
+                                + "Defaulting to SPECTATOR.");
+                    } else {
+                        try {
+                            org.bukkit.GameMode.valueOf(gm.toString().trim().toUpperCase());
+                        } catch (IllegalArgumentException e) {
+                            plugin.getLogger().warning(label + " has invalid gamemode '" + gm
+                                    + "'. Valid values: SURVIVAL, CREATIVE, ADVENTURE, SPECTATOR.");
+                        }
+                    }
+                }
+                case "TRANSFER_SERVER", "TRANSFER" -> {
+                    Object server = stage.get("server") != null ? stage.get("server") : stage.get("transfer-server");
+                    if (server == null || server.toString().trim().isEmpty()) {
+                        String fallback = config.getString("server-transfer.target-server", "");
+                        if (fallback == null || fallback.trim().isEmpty()) {
+                            plugin.getLogger().warning(label + " is TRANSFER_SERVER but has no 'server' "
+                                    + "and server-transfer.target-server is empty.");
+                        }
+                    }
+                }
+                default -> { /* no companion field required */ }
+            }
+        }
+    }
+
+    /**
+     * Normalizes a raw YAML list entry into a map.
+     *
+     * <p>SnakeYAML hands back {@link Map} for inline mappings, while Bukkit may hand back a
+     * {@link ConfigurationSection} depending on how the list was written. Both are supported so
+     * operators are not forced into one YAML style.</p>
+     *
+     * @return the stage as a map, or {@code null} when the entry is not a mapping at all
+     */
+    private Map<?, ?> toStageMap(Object raw) {
+        if (raw instanceof Map<?, ?> map) {
+            return map;
+        }
+        if (raw instanceof ConfigurationSection section) {
+            return section.getValues(false);
+        }
+        return null;
+    }
+
+    /**
      * Reloads all configuration values and validates them.
      */
     public void reloadConfiguration() {
         loadConfigValues();
-        loadMessages();
-        validateConfiguration();
-        plugin.rebuildTimeWindowService();
-        // Reload language files so changes in lang YAMLs take effect without restart
+
+        // Reload the language files BEFORE caching messages.
+        //
+        // loadMessages() copies strings out of the LocalizationManager into fields
+        // (messagePlayerNowAFK, messageKicked, ...). Until v3.3 this ran first and the
+        // localization reload came afterwards, so those fields were populated from the language
+        // data loaded at the PREVIOUS reload: after editing a language file you had to run
+        // /afkplus reload twice (or restart) before chat messages changed, while placeholders --
+        // which read the LocalizationManager live -- updated after the first reload. That
+        // inconsistency is exactly what made language edits look like they were being ignored.
         if (plugin.getLocalizationManager() != null) {
             plugin.getLocalizationManager().reload();
         }
+
+        loadMessages();
+        validateConfiguration();
+        // Push the refreshed debug flag into the plugin's cached field. Without this the
+        // plugin-level field keeps the value read at startup, which desynchronized
+        // plugin.isDebugEnabled() (GUI item, public API, plugin.debug()) from the real config.
+        plugin.refreshDebugState();
+        plugin.rebuildTimeWindowService();
         // Reload module states from updated config
         if (plugin.getModuleManager() != null) {
             plugin.getModuleManager().reloadModuleStates();

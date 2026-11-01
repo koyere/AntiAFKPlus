@@ -1,6 +1,6 @@
-# Plugin definition for AntiAFKPlus v3.2.1
+# Plugin definition for AntiAFKPlus v3.3.1
 name: AntiAFKPlus
-version: 3.2.1
+version: 3.3.1
 main: me.koyere.antiafkplus.AntiAFKPlus
 api-version: '1.16'
 description: Premium AFK management with pattern detection, in-game GUI, credit system, visual effects, and 10-language support.
@@ -95,6 +95,9 @@ permissions:
     default: false
   antiafkplus.bypass.patterns:
     description: "Exempts player from advanced pattern detection (water circles, confined spaces, etc)."
+    default: false
+  antiafkplus.patterns.markonly:
+    description: "Pattern detection (AFK pools, water circles, etc.) only marks the player as AFK instead of running the AFK action."
     default: false
   antiafkplus.window.bypass:
     description: "Ignores AFK time windows and enforces the normal kick flow."

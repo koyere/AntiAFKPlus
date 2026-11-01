@@ -185,6 +185,12 @@ public class PatternDetector {
             List<PlayerAnalysisSnapshot> snapshots = new ArrayList<>();
             for (Player player : plugin.getServer().getOnlinePlayers()) {
                 if (player.hasPermission("antiafkplus.bypass")) continue;
+                // v3.3: this node was declared in plugin.yml but never checked anywhere.
+                if (player.hasPermission("antiafkplus.bypass.patterns")) continue;
+                // v3.3: already AFK through pattern detection and locked there. Re-analyzing would
+                // only repeat detection events and admin alerts every cycle (e.g. a mark-only
+                // player sitting in an AFK pool). Analysis resumes once real input lifts the lock.
+                if (afkManager.isPatternLocked(player)) continue;
 
                 String worldName = player.getWorld().getName();
                 if (disabledWorlds.contains(worldName)) continue;
@@ -891,7 +897,9 @@ public class PatternDetector {
                 afkManager.executeAFKAction(player, detectionReason);
 
                 // v2.9.4 NEW: Notify player on action if configured
-                if (plugin.getConfigManager().shouldNotifyPlayerOnAction()) {
+                // (v3.3: not for mark-only players, no action was executed for them)
+                if (plugin.getConfigManager().shouldNotifyPlayerOnAction()
+                        && !afkManager.isPatternMarkOnly(player)) {
                     String actionMessage = patternEvent.getCustomMessage() != null ? patternEvent.getCustomMessage()
                             : "§c[AntiAFK] Suspicious movement pattern detected. AFK action executed.";
                     if (!actionMessage.trim().isEmpty()) player.sendMessage(actionMessage);

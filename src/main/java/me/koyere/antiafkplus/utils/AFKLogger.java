@@ -1,6 +1,7 @@
 package me.koyere.antiafkplus.utils;
 
 import me.koyere.antiafkplus.AntiAFKPlus;
+import me.koyere.antiafkplus.config.ConfigManager;
 import org.bukkit.entity.Player;
 // No specific java.util.logging.Level import needed if only using plugin.getLogger()
 
@@ -20,6 +21,9 @@ public class AFKLogger {
     public static void logAFKEnter(Player player, String type) {
         AntiAFKPlus pluginInstance = AntiAFKPlus.getInstance();
         if (pluginInstance != null) {
+            if (!shouldLogStateChanges(pluginInstance)) {
+                return;
+            }
             pluginInstance.getLogger().info("[AFK] " + player.getName() + " is now AFK (" + type + ").");
         } else {
             // Fallback or error if plugin instance is not available
@@ -36,6 +40,9 @@ public class AFKLogger {
     public static void logAFKExit(Player player, String type, long totalSeconds) {
         AntiAFKPlus pluginInstance = AntiAFKPlus.getInstance();
         if (pluginInstance != null) {
+            if (!shouldLogStateChanges(pluginInstance)) {
+                return;
+            }
             if (totalSeconds >= 0) {
                 pluginInstance.getLogger().info("[AFK] " + player.getName() + " returned from AFK (" + type + ") after " + totalSeconds + "s.");
             } else {
@@ -68,10 +75,26 @@ public class AFKLogger {
     public static void logAFKWarning(Player player, int secondsRemaining) {
         AntiAFKPlus pluginInstance = AntiAFKPlus.getInstance();
         if (pluginInstance != null) {
+            if (!shouldLogStateChanges(pluginInstance)) {
+                return;
+            }
             pluginInstance.getLogger().info("[AFK] Warning sent to " + player.getName() + ": " + secondsRemaining + "s before kick.");
         } else {
             System.out.println("[AFKLogger_ERROR] AntiAFKPlus instance not available for logAFKWarning. Player: " + (player != null ? player.getName() : "null"));
         }
+    }
+
+    /**
+     * Whether AFK state lines (enter, exit, warning) go to the console: when
+     * {@code log-afk-state-changes} is true, or always while {@code debug} is true.
+     * AFK kicks are not affected and are always logged.
+     */
+    private static boolean shouldLogStateChanges(AntiAFKPlus pluginInstance) {
+        ConfigManager configManager = pluginInstance.getConfigManager();
+        if (configManager == null) {
+            return true; // Configuration not loaded yet: keep the default behavior.
+        }
+        return configManager.shouldLogAFKStateChanges() || configManager.isDebugEnabled();
     }
 
     /**

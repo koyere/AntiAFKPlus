@@ -48,8 +48,8 @@ import me.koyere.antiafkplus.visual.VisualEffectsManager;
 public final class AntiAFKPlus extends JavaPlugin {
 
     // Plugin version constants
-    private static final String PLUGIN_VERSION = "3.2.1";
-    private static final String API_VERSION = "3.2.1";
+    private static final String PLUGIN_VERSION = "3.3.1";
+    private static final String API_VERSION = "3.3.1";
 
     // Core components
     private static AntiAFKPlus instance;
@@ -91,6 +91,53 @@ public final class AntiAFKPlus extends JavaPlugin {
     private long startupTime;
     private boolean fullyInitialized = false;
     private boolean debugEnabled = false;
+
+    /**
+     * Pre-enable phase.
+     *
+     * <p>Exists solely to register AntiAFKPlus' custom WorldGuard region flags
+     * ({@code afk-allowed}, {@code afk-timeout}, {@code afk-rewards}). WorldGuard closes its flag
+     * registry when it enables, so registration is only possible from another plugin's
+     * {@code onLoad()}. Up to v3.2.1 the plugin had no {@code onLoad()} at all, which is why those
+     * flags — although documented in {@code config.yml} — never showed up in {@code /region flags}
+     * on any server.</p>
+     *
+     * <p>Registration is skipped silently when WorldGuard is absent, and never throws: a failure
+     * here leaves zone management on its config-only code path rather than breaking startup.</p>
+     */
+    @Override
+    public void onLoad() {
+        try {
+            // Ensure config.yml exists this early so the gate below reads real operator values
+            // instead of the jar defaults. Idempotent; onEnable calls it again harmlessly.
+            saveDefaultConfig();
+
+            if (isWorldGuardIntegrationRequested()) {
+                me.koyere.antiafkplus.integrations.WorldGuardFlags.register(this);
+            } else if (getServer().getPluginManager().getPlugin("WorldGuard") != null) {
+                getLogger().info("WorldGuard found but its integration is disabled. "
+                        + "Enable 'integrations.worldguard.enabled' in config.yml and restart "
+                        + "to register the afk-allowed / afk-timeout / afk-rewards region flags.");
+            }
+        } catch (Throwable t) {
+            // Never let optional integration work abort plugin loading.
+            getLogger().warning("WorldGuard flag registration skipped: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Whether any of the WorldGuard integration toggles is switched on.
+     *
+     * <p>Every historical key is honoured because they were introduced in different versions and
+     * existing installs use different ones. All default to {@code false}, so a clean install does
+     * not touch WorldGuard at all.</p>
+     */
+    private boolean isWorldGuardIntegrationRequested() {
+        return getConfig().getBoolean("integrations.worldguard.enabled", false)
+                || getConfig().getBoolean("modules.worldguard-integration.enabled", false)
+                || getConfig().getBoolean("zone-management.require-worldguard", false)
+                || getConfig().getBoolean("modules.afk-zones.enabled", false);
+    }
 
     @Override
     public void onEnable() {
@@ -315,10 +362,9 @@ public final class AntiAFKPlus extends JavaPlugin {
                 this.bedrockCompatibility = new BedrockCompatibility(this);
             }
 
-            // Initialize WorldGuard integration (reflection-based)
-            if (getConfig().getBoolean("modules.worldguard-integration.enabled", false) ||
-                getConfig().getBoolean("zone-management.require-worldguard", false) ||
-                getConfig().getBoolean("integrations.worldguard.enabled", false)) {
+            // Initialize WorldGuard integration (reflection-based).
+            // Uses the same gate as onLoad()'s flag registration so the two can never disagree.
+            if (isWorldGuardIntegrationRequested()) {
                 this.worldGuardIntegration = new WorldGuardIntegration(this);
             }
 
@@ -782,6 +828,22 @@ public final class AntiAFKPlus extends JavaPlugin {
      */
     public boolean isDebugEnabled() {
         return debugEnabled;
+    }
+
+    /**
+     * Re-reads the {@code debug} flag from configuration into the cached field.
+     *
+     * <p>Called by {@link me.koyere.antiafkplus.config.ConfigManager#reloadConfiguration()}.
+     * Before v3.3 this field was assigned exactly once, during startup, so any change to
+     * {@code debug} — whether via {@code /afkplus reload} or the in-game settings GUI — left
+     * {@link #isDebugEnabled()}, {@link #debug(String)} and the public API's
+     * {@code isDebugMode()} reporting the value from server start until the next restart.
+     * That stale read is what made the GUI's Debug Mode item keep showing "Disabled" right
+     * after the chat feedback said "Enabled", and it also prevented the GUI toggle from ever
+     * flipping back (it always negated the same startup value).</p>
+     */
+    public void refreshDebugState() {
+        this.debugEnabled = getConfig().getBoolean("debug", false);
     }
 
     /**

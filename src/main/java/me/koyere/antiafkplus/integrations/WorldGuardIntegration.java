@@ -95,4 +95,53 @@ public class WorldGuardIntegration {
         if (player == null) return null;
         return determineZoneAt(player.getLocation());
     }
+
+    // ===================== Custom region flags =====================
+    //
+    // The flags themselves are registered during onLoad by WorldGuardFlags (WorldGuard locks its
+    // flag registry when it enables, so registration cannot happen here). These accessors are the
+    // read side. Every one of them returns null when the operator has not set the flag on any
+    // applicable region, which callers must treat as "fall back to config.yml" rather than as a
+    // value in its own right.
+
+    /**
+     * @return true when custom region flags were successfully registered and can be queried
+     */
+    public boolean areFlagsAvailable() {
+        return available && WorldGuardFlags.isAvailable();
+    }
+
+    /**
+     * Reads the {@code afk-allowed} region flag.
+     *
+     * @param location location to test
+     * @return {@code TRUE} when AFK is explicitly allowed, {@code FALSE} when explicitly denied,
+     *         {@code null} when no applicable region sets the flag
+     */
+    public Boolean isAfkAllowedAt(Location location) {
+        if (!areFlagsAvailable()) return null;
+        return WorldGuardFlags.queryStateFlag(location, WorldGuardFlags.FLAG_AFK_ALLOWED);
+    }
+
+    /**
+     * Reads the {@code afk-timeout} region flag (seconds).
+     *
+     * @param location location to test
+     * @return the per-region timeout override, or {@code null} when unset
+     */
+    public Integer getAfkTimeoutAt(Location location) {
+        if (!areFlagsAvailable()) return null;
+        return WorldGuardFlags.queryIntegerFlag(location, WorldGuardFlags.FLAG_AFK_TIMEOUT);
+    }
+
+    /**
+     * Reads the {@code afk-rewards} region flag.
+     *
+     * @param location location to test
+     * @return {@code TRUE}/{@code FALSE} when set, {@code null} when unset
+     */
+    public Boolean areAfkRewardsAllowedAt(Location location) {
+        if (!areFlagsAvailable()) return null;
+        return WorldGuardFlags.queryStateFlag(location, WorldGuardFlags.FLAG_AFK_REWARDS);
+    }
 }

@@ -120,29 +120,16 @@ public class AFKCommand implements CommandExecutor, TabCompleter { // Implement 
                 return true;
             }
 
-            boolean isNowAfk = afkManager.toggleManualAFK(player);
+            boolean isNowAfk = afkManager.toggleManualAFK(player, "/afk command");
 
-            // AFKManager now handles the broadcast messages if broadcast-afk-state-changes is true.
-            // So, we don't need to broadcast from here.
-            // We only need to send player-specific feedback, like titles.
-
+            // The chat broadcast is handled by AFKManager (gated by broadcast-afk-state-changes).
+            // Here we only add the player-specific on-screen title, which has its own toggle.
             if (isNowAfk) {
-                // Player was not AFK, now they are manually AFK.
-                // AFKManager's markAsAFK (called by toggleManualAFK) sends the broadcast if configured.
-                // Send a title to the player.
-                // Consider making title messages configurable.
-                player.sendTitle(
-                        configManager.getMessage("manual-afk-title-on", "&eYou are now AFK"),
-                        configManager.getMessage("manual-afk-subtitle-on", "&7Move to return"),
-                        10, 70, 20); // fadeIn, stay, fadeOut ticks
+                sendManualAFKTitle(player, "manual-afk-title-on", "&eYou are now AFK",
+                        "manual-afk-subtitle-on", "&7Move to return");
             } else {
-                // Player was manually AFK, now they are not.
-                // AFKManager's unmarkAsAFK (called by toggleManualAFK) sends the broadcast if configured.
-                // Send a title to the player.
-                player.sendTitle(
-                        configManager.getMessage("manual-afk-title-off", "&aYou are no longer AFK"),
-                        configManager.getMessage("manual-afk-subtitle-off", "&7Welcome back!"),
-                        10, 70, 20);
+                sendManualAFKTitle(player, "manual-afk-title-off", "&aYou are no longer AFK",
+                        "manual-afk-subtitle-off", "&7Welcome back!");
             }
             return true;
         }
@@ -151,6 +138,37 @@ public class AFKCommand implements CommandExecutor, TabCompleter { // Implement 
         sender.sendMessage(configManager.getMessage("incorrect-usage", "&cIncorrect usage. Try: /afk [list|status]")
                 .replace("{usage}", "/afk [list|status]"));
         return true;
+    }
+
+    /**
+     * Sends the on-screen title shown when a player toggles AFK with {@code /afk}.
+     *
+     * <p>Skipped entirely when {@code afk-command-titles} is false, or when both the title and the
+     * subtitle resolve to blank strings. The blank check matters because emptying the four
+     * {@code manual-afk-*} language keys used to be the only way to hide these titles, and doing
+     * that still sent an empty title packet; now it simply sends nothing.</p>
+     *
+     * @param titleKey       language key for the title line
+     * @param titleDefault   fallback used when the key is missing from the language file
+     * @param subtitleKey    language key for the subtitle line
+     * @param subtitleDefault fallback used when the key is missing from the language file
+     */
+    private void sendManualAFKTitle(Player player, String titleKey, String titleDefault,
+                                    String subtitleKey, String subtitleDefault) {
+        if (!configManager.isAfkCommandTitlesEnabled()) {
+            return;
+        }
+
+        String title = configManager.getMessage(titleKey, titleDefault);
+        String subtitle = configManager.getMessage(subtitleKey, subtitleDefault);
+
+        if ((title == null || title.trim().isEmpty()) && (subtitle == null || subtitle.trim().isEmpty())) {
+            return;
+        }
+
+        player.sendTitle(title != null ? title : "",
+                subtitle != null ? subtitle : "",
+                10, 70, 20); // fadeIn, stay, fadeOut ticks
     }
 
     @Override

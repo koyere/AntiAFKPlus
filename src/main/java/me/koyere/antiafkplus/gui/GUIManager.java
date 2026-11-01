@@ -42,18 +42,16 @@ public class GUIManager implements Listener {
             "analytics"
     );
 
-    private static final List<String[]> LANGUAGES = Arrays.asList(
-            new String[]{"en", "English", "BOOK"},
-            new String[]{"es", "Español", "BOOK"},
-            new String[]{"fr", "Français", "BOOK"},
-            new String[]{"de", "Deutsch", "BOOK"},
-            new String[]{"pt", "Português", "BOOK"},
-            new String[]{"ru", "Русский", "BOOK"},
-            new String[]{"zh", "中文", "BOOK"},
-            new String[]{"ja", "日本語", "BOOK"},
-            new String[]{"ko", "한국어", "BOOK"},
-            new String[]{"it", "Italiano", "BOOK"}
+    /**
+     * Preferred display order for the bundled languages. Used to order the selector; it is no
+     * longer the source of truth for WHICH languages exist, so custom files show up too.
+     */
+    private static final List<String> BUNDLED_LANGUAGE_ORDER = Arrays.asList(
+            "en", "es", "fr", "de", "pt", "ru", "zh", "ja", "ko", "it"
     );
+
+    /** Inventory slots the language selector paints into. */
+    private static final int[] LANGUAGE_SLOTS = {19, 20, 21, 22, 23, 24, 25, 28, 29, 30};
 
     private final AntiAFKPlus plugin;
     private final Map<UUID, GUIType> openGUIs = new ConcurrentHashMap<>();
@@ -120,7 +118,9 @@ public class GUIManager implements Listener {
         inv.setItem(37, buildProfileItem());
 
         // Slot 39: Debug Toggle
-        boolean debug = plugin.isDebugEnabled();
+        // Read the authoritative value from ConfigManager (refreshed on every reload) instead of
+        // the plugin's cached field, so the item status can never show a stale state.
+        boolean debug = plugin.getConfigManager().isDebugEnabled();
         String debugStatus = debug ? msg("gui.status-enabled") : msg("gui.status-disabled");
         inv.setItem(39, createItem(Material.COMMAND_BLOCK, msg("gui.main-debug"),
                 msg("gui.status-label") + debugStatus, "", msg("gui.main-debug-lore"), msg("gui.click-to-toggle")));
@@ -401,14 +401,13 @@ public class GUIManager implements Listener {
                 msg("gui.lang-header-lore"),
                 msg("gui.current").replace("{value}", currentLang)));
 
-        int[] langSlots = {19, 20, 21, 22, 23, 24, 25, 28, 29, 30};
-        for (int i = 0; i < LANGUAGES.size() && i < langSlots.length; i++) {
-            String[] lang = LANGUAGES.get(i);
-            String code = lang[0];
-            String name = lang[1];
+        List<String> codes = selectableLanguages(currentLang);
+        for (int i = 0; i < codes.size() && i < LANGUAGE_SLOTS.length; i++) {
+            String code = codes.get(i);
+            String name = languageDisplayName(code);
             boolean isActive = code.equals(currentLang);
             Material mat = isActive ? Material.ENCHANTED_BOOK : Material.BOOK;
-            inv.setItem(langSlots[i], createItem(mat, (isActive ? "&a✔ " : "&7") + name,
+            inv.setItem(LANGUAGE_SLOTS[i], createItem(mat, (isActive ? "&a✔ " : "&7") + name,
                     msg("gui.lang-code").replace("{code}", code),
                     isActive ? msg("gui.currently-active") : msg("gui.click-to-select")));
         }
@@ -698,23 +697,86 @@ public class GUIManager implements Listener {
     }
 
     private void handleLanguageClick(Player player, int slot) {
-        int[] langSlots = {19, 20, 21, 22, 23, 24, 25, 28, 29, 30};
-        for (int i = 0; i < langSlots.length && i < LANGUAGES.size(); i++) {
-            if (slot == langSlots[i]) {
-                String code = LANGUAGES.get(i)[0];
-                String name = LANGUAGES.get(i)[1];
+        String currentLang = plugin.getConfig().getString("internationalization.default-language", "en");
+        // Same helper, same inputs, so the index mapping matches what was rendered.
+        List<String> codes = selectableLanguages(currentLang);
+
+        for (int i = 0; i < LANGUAGE_SLOTS.length && i < codes.size(); i++) {
+            if (slot == LANGUAGE_SLOTS[i]) {
+                String code = codes.get(i);
+                String name = languageDisplayName(code);
                 plugin.getConfig().set("internationalization.default-language", code);
                 plugin.saveConfig();
+                // reloadConfiguration() already reloads the LocalizationManager (before re-caching
+                // messages), so no separate reload call is needed here.
                 plugin.getConfigManager().reloadConfiguration();
-                if (plugin.getLocalizationManager() != null) {
-                    plugin.getLocalizationManager().reload();
-                }
                 player.sendMessage(msg("gui.toggle-enabled").replace("{name}", "Language: " + name));
                 openLanguageSelector(player);
                 return;
             }
         }
         if (slot == 49) openMainMenu(player);
+    }
+
+    /**
+     * Languages offered by the selector, in a stable order.
+     *
+     * <p>Built from the languages the {@link me.koyere.antiafkplus.i18n.LocalizationManager}
+     * actually loaded, so a hand-written file such as {@code languages/nl.yml} is selectable.
+     * Previously this was a hardcoded list of the ten bundled languages, which meant a custom
+     * translation could never be picked here and clicking any entry silently reset
+     * {@code default-language} to a bundled one.</p>
+     *
+     * <p>Bundled languages keep their curated order and custom ones follow alphabetically. There
+     * are only {@link #LANGUAGE_SLOTS} slots, so when more languages exist than fit, the active one
+     * is pulled to the front to guarantee it stays visible.</p>
+     */
+    private List<String> selectableLanguages(String currentLang) {
+        List<String> ordered = new ArrayList<>();
+
+        var localization = plugin.getLocalizationManager();
+        if (localization == null) {
+            // Localization not ready yet: fall back to the bundled order.
+            ordered.addAll(BUNDLED_LANGUAGE_ORDER);
+        } else {
+            List<String> available = new ArrayList<>(localization.getAvailableLanguages());
+            for (String bundled : BUNDLED_LANGUAGE_ORDER) {
+                if (available.remove(bundled)) {
+                    ordered.add(bundled);
+                }
+            }
+            available.sort(String::compareToIgnoreCase);
+            ordered.addAll(available);
+        }
+
+        if (ordered.isEmpty()) {
+            ordered.add("en");
+        }
+
+        // Keep the active language on screen even if the list is longer than the slot count.
+        int visible = LANGUAGE_SLOTS.length;
+        if (ordered.size() > visible) {
+            int activeIndex = ordered.indexOf(currentLang);
+            if (activeIndex >= visible) {
+                ordered.remove(activeIndex);
+                ordered.add(0, currentLang);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Human-readable name for a language code, falling back to the code itself.
+     */
+    private String languageDisplayName(String code) {
+        var localization = plugin.getLocalizationManager();
+        if (localization != null) {
+            String name = localization.getLanguageDisplayName(code);
+            if (name != null && !name.isBlank()) {
+                return name;
+            }
+        }
+        return code.toUpperCase();
     }
 
     // ======================== Actions ========================
@@ -737,12 +799,22 @@ public class GUIManager implements Listener {
         openMainMenu(player);
     }
 
+    /**
+     * Toggles verbose debug logging.
+     *
+     * <p>Reads the current state from {@link ConfigManager} rather than from the plugin's cached
+     * field. {@code ConfigManager} re-reads {@code debug} on every {@code reloadConfiguration()},
+     * so it is always authoritative; the plugin-level cache is only refreshed as part of that
+     * same reload. Reading the authoritative value here guarantees the toggle actually alternates
+     * even if the cached field were ever to drift again.</p>
+     */
     private void toggleDebug(Player player) {
-        boolean current = plugin.isDebugEnabled();
-        plugin.getConfig().set("debug", !current);
+        boolean current = plugin.getConfigManager().isDebugEnabled();
+        boolean target = !current;
+        plugin.getConfig().set("debug", target);
         plugin.saveConfig();
         plugin.getConfigManager().reloadConfiguration();
-        sendToggleMessage(player, "Debug Mode", !current, false);
+        sendToggleMessage(player, "Debug Mode", target, false);
         openMainMenu(player);
     }
 

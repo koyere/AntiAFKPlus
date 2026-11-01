@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 
 import org.bukkit.ChatColor;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 
@@ -37,7 +38,18 @@ public class LocalizationManager {
     
     // Configuration
     private String defaultLanguage = "en";
-    private boolean autoDetectLanguage = true;
+
+    /**
+     * Whether each player's language is taken from their Minecraft client locale.
+     *
+     * <p>Defaults to {@code false} so {@code default-language} is authoritative. Only a handful of
+     * strings are resolved per player at all — the {@code %antiafkplus_status%} placeholder,
+     * {@code /afk status}, the player-protection notices and the API's {@code getLocalizedMessage}
+     * — while every broadcast, warning and kick message goes through {@code ConfigManager} using
+     * {@code default-language}. Leaving auto-detection on therefore made just those few strings
+     * disagree with the rest of the plugin, which read as "my language file is being ignored".</p>
+     */
+    private boolean autoDetectLanguage = false;
     private boolean fallbackToDefault = true;
     private boolean cacheMessages = true;
     private boolean developmentMode = false;
@@ -70,7 +82,7 @@ public class LocalizationManager {
         
         if (i18nConfig != null) {
             this.defaultLanguage = i18nConfig.getString("default-language", "en");
-            this.autoDetectLanguage = i18nConfig.getBoolean("auto-detect-language", true);
+            this.autoDetectLanguage = i18nConfig.getBoolean("auto-detect-language", false);
             this.fallbackToDefault = i18nConfig.getBoolean("fallback-to-default", true);
             this.cacheMessages = i18nConfig.getBoolean("cache-messages", true);
             this.developmentMode = i18nConfig.getBoolean("development-mode", false);
@@ -87,7 +99,7 @@ public class LocalizationManager {
         ConfigurationSection i18nConfig = plugin.getConfig().createSection("internationalization");
         
         i18nConfig.set("default-language", "en");
-        i18nConfig.set("auto-detect-language", true);
+        i18nConfig.set("auto-detect-language", false);
         i18nConfig.set("fallback-to-default", true);
         i18nConfig.set("cache-messages", true);
         i18nConfig.set("development-mode", false);
@@ -279,33 +291,57 @@ public class LocalizationManager {
             return;
         }
 
-        int loaded = 0;
+        int failed = 0;
         for (File langFile : langFiles) {
             String fileName = langFile.getName();
             String langCode = fileName.substring(0, fileName.length() - 4); // Remove .yml
-            loadLanguageFile(langCode, langFile);
-            loaded++;
+            // Count only what actually loaded; a broken file used to be counted as a success.
+            if (!loadLanguageFile(langCode, langFile)) {
+                failed++;
+            }
         }
 
         // Ensure default language is loaded
         if (!languages.containsKey(defaultLanguage)) {
-            logger.warning("Default language '" + defaultLanguage + "' not found. Falling back to English.");
+            logger.warning("Default language '" + defaultLanguage + "' is not available"
+                    + " (missing languages/" + defaultLanguage + ".yml, or the file failed to load)."
+                    + " Falling back to English.");
             if (!languages.containsKey("en")) {
                 createEmergencyLanguage();
             }
             defaultLanguage = "en";
         }
 
-        logger.info("Loaded " + loaded + " language(s): " + String.join(", ", languages.keySet()));
+        logger.info("Loaded " + languages.size() + " language(s): "
+                + String.join(", ", languages.keySet())
+                + (failed > 0 ? " (" + failed + " file(s) skipped due to errors above)" : ""));
+
+        // Which language a message ends up in is decided in two different ways depending on this
+        // flag, and getting it wrong is invisible until a placeholder disagrees with chat. State it.
+        if (autoDetectLanguage) {
+            logger.info("Language selection: per player, from their Minecraft client locale"
+                    + " (internationalization.auto-detect-language: true)."
+                    + " PlaceholderAPI output follows each player's client language;"
+                    + " set it to false to use '" + defaultLanguage + "' for everyone.");
+        } else {
+            logger.info("Language selection: '" + defaultLanguage + "' for everyone"
+                    + " (internationalization.auto-detect-language: false).");
+        }
     }
     
     /**
      * Load a specific language file.
      */
-    private void loadLanguageFile(String langCode, File langFile) {
+    private boolean loadLanguageFile(String langCode, File langFile) {
         try {
-            YamlConfiguration config = YamlConfiguration.loadConfiguration(langFile);
-            
+            // Loaded explicitly instead of via YamlConfiguration.loadConfiguration(File), which
+            // swallows malformed YAML: it prints a raw Bukkit stack trace that names neither this
+            // plugin nor the offending file, then hands back an EMPTY configuration. The language
+            // used to be registered anyway, so a typo in a hand-written translation produced
+            // "[key]" everywhere with no usable explanation in the console.
+            YamlConfiguration config = new YamlConfiguration();
+            config.load(langFile);
+
             LanguageData langData = new LanguageData(langCode);
             langData.setDisplayName(config.getString("language.name", getLanguageDisplayName(langCode)));
             langData.setAuthor(config.getString("language.author", "Unknown"));
@@ -329,12 +365,50 @@ public class LocalizationManager {
                 langData.setInfoPrefix(formatting.getString("info-prefix", "&b[Info]&r "));
             }
             
+            if (langData.getMessageCount() == 0) {
+                logger.warning("Language file 'languages/" + langCode + ".yml' parsed but contains no "
+                        + "messages. Every message would fall back to '" + defaultLanguage + "'. "
+                        + "Make sure the file has a top-level 'messages:' section with the keys "
+                        + "indented under it, like in en.yml.");
+                return false;
+            }
+
             languages.put(langCode, langData);
-            // Language loaded
-            
+            return true;
+
+        } catch (InvalidConfigurationException e) {
+            // Malformed YAML. The parser message carries the line/column, which is the only
+            // genuinely useful part for whoever is writing the translation.
+            logger.severe("Could not read language file 'languages/" + langCode + ".yml': invalid YAML.");
+            logger.severe("  " + firstLineOf(e.getMessage()));
+            logger.severe("  This language is DISABLED until the file is fixed; '" + defaultLanguage
+                    + "' will be used instead. Tip: every message value must be quoted, because a "
+                    + "leading '&' or a ':' inside an unquoted value breaks YAML.");
+            return false;
+        } catch (IOException e) {
+            logger.severe("Could not open language file 'languages/" + langCode + ".yml': "
+                    + e.getMessage());
+            return false;
         } catch (Exception e) {
             logger.warning("Failed to load language file " + langCode + ": " + e.getMessage());
+            return false;
         }
+    }
+
+    /**
+     * Trims a multi-line parser message down to its first meaningful line.
+     */
+    private String firstLineOf(String message) {
+        if (message == null || message.isBlank()) {
+            return "(no details provided by the YAML parser)";
+        }
+        String[] lines = message.split("\\R");
+        for (String line : lines) {
+            if (!line.isBlank()) {
+                return line.trim();
+            }
+        }
+        return message.trim();
     }
     
     /**
