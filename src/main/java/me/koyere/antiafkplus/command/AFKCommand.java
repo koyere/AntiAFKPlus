@@ -120,7 +120,7 @@ public class AFKCommand implements CommandExecutor, TabCompleter { // Implement 
                 return true;
             }
 
-            boolean isNowAfk = afkManager.toggleManualAFK(player, "/afk command");
+            boolean isNowAfk = afkManager.toggleManualAFK(player, AFKManager.LOG_SOURCE_AFK_COMMAND);
 
             // The chat broadcast is handled by AFKManager (gated by broadcast-afk-state-changes).
             // Here we only add the player-specific on-screen title, which has its own toggle.

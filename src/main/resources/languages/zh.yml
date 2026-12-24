@@ -30,6 +30,10 @@ messages:
   manual-afk-title-off: "&a你已不再挂机"
   manual-afk-subtitle-off: "&7欢迎回来！"
 
+  # Shown when the plugin marks a player AFK (auto-afk-titles in config.yml)
+  auto-afk-title: "&e你现在处于挂机状态"
+  auto-afk-subtitle: "&7移动以返回"
+
   # /afk list
   afk-list-header: "&6当前挂机玩家："
   afk-list-empty: "&7当前没有挂机玩家。"

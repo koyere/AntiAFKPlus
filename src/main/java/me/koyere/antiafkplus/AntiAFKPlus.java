@@ -48,8 +48,8 @@ import me.koyere.antiafkplus.visual.VisualEffectsManager;
 public final class AntiAFKPlus extends JavaPlugin {
 
     // Plugin version constants
-    private static final String PLUGIN_VERSION = "3.3.1";
-    private static final String API_VERSION = "3.3.1";
+    private static final String PLUGIN_VERSION = "3.3.2";
+    private static final String API_VERSION = "3.3.2";
 
     // Core components
     private static AntiAFKPlus instance;
@@ -274,6 +274,7 @@ public final class AntiAFKPlus extends JavaPlugin {
 
             // Check for version migration after default config is saved
             checkVersionMigration();
+            warnAboutLegacySettings();
 
             // Initialize configuration manager
             this.configManager = new ConfigManager(this);
@@ -602,6 +603,9 @@ public final class AntiAFKPlus extends JavaPlugin {
                 reloadConfig();
             } else {
                 performConfigMigration(currentVersion);
+                getLogger().info("Configuration updated from version " + currentVersion + " to " + PLUGIN_VERSION + ".");
+                getLogger().info("New options are not added to config.yml automatically; they use their default values"
+                        + " until you add them. See the changelog for the options added in each version.");
             }
             
             getConfig().set("version", PLUGIN_VERSION);
@@ -623,6 +627,54 @@ public final class AntiAFKPlus extends JavaPlugin {
             }
         } catch (Exception e) {
             getLogger().warning("Migration error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Warns about settings and files from 2.x that are still present but no longer used.
+     *
+     * <p>Read-only: nothing is changed or removed. Only keys written in the server's own config.yml are
+     * checked (defaults from the JAR are ignored). The warnings stop once the admin removes the old
+     * keys or files.</p>
+     */
+    private void warnAboutLegacySettings() {
+        try {
+            java.util.List<String> notices = new java.util.ArrayList<>();
+
+            if (getConfig().contains("enhanced-detection", true)) {
+                notices.add("'enhanced-detection' is no longer used. Pattern detection is controlled by"
+                        + " modules.pattern-detection.enabled.");
+            }
+            if (getConfig().contains("autoclick-detection", true)) {
+                notices.add("Root key 'autoclick-detection' is no longer used. Use"
+                        + " modules.autoclick-detection.enabled.");
+            }
+            if (getConfig().contains("autoclick-detection-settings", true)) {
+                notices.add("'autoclick-detection-settings' is no longer used. Autoclick settings are read from"
+                        + " modules.autoclick-detection (click-window-ms, click-threshold, min-idle-time-ms, action).");
+            }
+            for (String unused : new String[] {"migration-info", "compatibility", "technical"}) {
+                if (getConfig().contains(unused, true)) {
+                    notices.add("'" + unused + "' is no longer used and can be removed.");
+                }
+            }
+            if (new File(getDataFolder(), "messages.yml").isFile()) {
+                notices.add("messages.yml is no longer used. Messages are read from languages/<language>.yml;"
+                        + " copy any custom texts there, then delete or rename messages.yml.");
+            }
+
+            if (notices.isEmpty()) {
+                return;
+            }
+            getLogger().warning("Old settings from a previous version were found. They are ignored:");
+            for (String notice : notices) {
+                getLogger().warning(" - " + notice);
+            }
+        } catch (Exception e) {
+            // Never block startup because of this check
+            if (debugEnabled || getConfig().getBoolean("debug", false)) {
+                getLogger().warning("Could not check for old settings: " + e.getMessage());
+            }
         }
     }
 

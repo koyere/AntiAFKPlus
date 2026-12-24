@@ -278,10 +278,11 @@ Create a new `.yml` file in `plugins/AntiAFKPlus/languages/` (e.g. `nl.yml`), co
 | `messages.yml` no longer exists | Your messages are now in `languages/en.yml`. Edit that file instead |
 | `enhanced-detection` section removed | Pattern detection is controlled by `modules.pattern-detection.enabled` |
 | `autoclick-detection` root key removed | Now under `modules.autoclick-detection.enabled` |
+| `autoclick-detection-settings` removed | Settings are read only from `modules.autoclick-detection`. Move any custom values there |
 | Time keys renamed (`*-ms` → `*-seconds`) | Old `-ms` keys still work as fallback, but update when convenient |
 | `modules.credit-system.enabled` removed | Use `credit-system.enabled` only |
 
-The plugin auto-migrates your config on first startup. A backup is recommended before upgrading.
+On first startup the plugin keeps your existing `config.yml` and only updates its `version` field. New options are **not** added to the file: they use their default values until you add them. Old keys that are no longer used are reported in the console (since 3.3.2). A backup is strongly recommended before upgrading.
 
 ---
 
@@ -339,17 +340,17 @@ All integrations use reflection — no compile-time dependencies, no extra JARs 
 ### Upgrading from v2.x
 1. **Back up** your current `plugins/AntiAFKPlus/` folder
 2. Replace the old JAR with `antiafkplus-3.0.0.jar`
-3. Start the server — the plugin detects the old config version and migrates automatically
-4. Your `config.yml` settings are preserved. New sections are added with defaults
+3. Start the server — the plugin detects the old config version and updates its `version` field
+4. Your `config.yml` settings are preserved. New sections are **not** added to the file; they use default values until you add them. To get the full documented file, rename your old `config.yml` before starting, then copy your values into the new one
 5. `messages.yml` is no longer used — your messages are now in `languages/en.yml` (or your language)
 6. Review the new `languages/en.yml` file and customize any messages you had changed in the old `messages.yml`
 7. Optional: open `/afkplus gui` to explore the new settings
 
 ### Compatibility with v2.x configs
 - The plugin reads the `version` field in `config.yml` to detect old configs
-- If the config has fewer than 5 main sections, it regenerates completely (backup first!)
-- Legacy config keys (`pattern-analysis-interval-ms`, `autoclick-detection-settings`, etc.) are still read as fallback — you don't need to rename them immediately
-- The `enhanced-detection` section is ignored if present (no errors, just unused)
+- If the config has fewer than 5 main sections (this also happens when the file has a YAML syntax error), it is deleted and regenerated without a backup copy. Back up first and check the file is valid YAML
+- Legacy `*-ms` pattern keys (`pattern-analysis-interval-ms`, etc.) and `max-voluntary-afk-time-seconds` are still read as fallback — you don't need to rename them immediately
+- `enhanced-detection`, the root `autoclick-detection` key and `autoclick-detection-settings` are ignored if present (no errors, just unused)
 
 ---
 

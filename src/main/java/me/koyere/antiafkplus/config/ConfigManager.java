@@ -53,6 +53,7 @@ public class ConfigManager {
     private boolean autoclickDetectionEnabled;
     private boolean broadcastAfkStateChanges;
     private boolean afkCommandTitlesEnabled;
+    private boolean autoAfkTitlesEnabled;
     private boolean afkIgnoredForSleep;
     private boolean logAfkStateChanges;
 
@@ -91,6 +92,7 @@ public class ConfigManager {
     private long jumpSpamThreshold;
     private int maxJumpsPerPeriod;
     private long jumpResetPeriod;
+    private int mobPushMinEntities;
 
     // Activity scoring weights
     private double movementWeight;
@@ -175,6 +177,7 @@ public class ConfigManager {
         this.broadcastAfkStateChanges = config.getBoolean("broadcast-afk-state-changes", true);
         // Defaults to true so servers that never touch this key keep the pre-3.3 behavior.
         this.afkCommandTitlesEnabled = config.getBoolean("afk-command-titles", true);
+        this.autoAfkTitlesEnabled = config.getBoolean("auto-afk-titles", false);
         // Opt-in: defaults to false so upgrading never changes how a server skips the night.
         this.afkIgnoredForSleep = config.getBoolean("ignore-afk-players-for-sleep", false);
         // Defaults to true so servers that never touch this key keep logging as before.
@@ -382,6 +385,7 @@ public class ConfigManager {
             this.jumpSpamThreshold = movementSection.getLong("jump-spam-threshold-ms", 1000L);
             this.maxJumpsPerPeriod = movementSection.getInt("max-jumps-per-period", 10);
             this.jumpResetPeriod = movementSection.getLong("jump-reset-period-ms", 30000L);
+            this.mobPushMinEntities = sanitizeMobPushMinEntities(movementSection.getInt("mob-push-min-entities", 3));
         } else {
             // Set defaults
             this.microMovementThreshold = 0.1;
@@ -389,7 +393,23 @@ public class ConfigManager {
             this.jumpSpamThreshold = 1000L;
             this.maxJumpsPerPeriod = 10;
             this.jumpResetPeriod = 30000L;
+            this.mobPushMinEntities = 3;
         }
+    }
+
+    /**
+     * 0 or less disables mob push detection. A single mob is too weak a signal (a pet or a
+     * passing animal), so positive values below 2 are raised to 2.
+     */
+    private int sanitizeMobPushMinEntities(int value) {
+        if (value <= 0) {
+            return 0;
+        }
+        if (value < 2) {
+            plugin.getLogger().warning("movement-detection-settings.mob-push-min-entities must be 0 (off) or at least 2. Using 2.");
+            return 2;
+        }
+        return value;
     }
 
     private void loadActivityScoringSettings() {
@@ -617,6 +637,17 @@ public class ConfigManager {
     }
 
     /**
+     * Whether a title/subtitle is shown to a player when the plugin marks them AFK (inactivity,
+     * pattern detection, AFK action, exempt world, region). Players using {@code /afk} get the
+     * {@code afk-command-titles} titles instead.
+     *
+     * <p>Config key {@code auto-afk-titles}, default {@code false}.</p>
+     */
+    public boolean isAutoAfkTitlesEnabled() {
+        return autoAfkTitlesEnabled;
+    }
+
+    /**
      * Whether AFK players are left out of the sleeping-player count used to skip the night.
      *
      * <p>Config key {@code ignore-afk-players-for-sleep}, default {@code false}.</p>
@@ -841,6 +872,11 @@ public class ConfigManager {
 
     public long getJumpResetPeriod() {
         return jumpResetPeriod;
+    }
+
+    /** Minimum mobs touching a player for their pushes to be ignored as activity; 0 = off. */
+    public int getMobPushMinEntities() {
+        return mobPushMinEntities;
     }
 
     // --- Activity scoring getters ---

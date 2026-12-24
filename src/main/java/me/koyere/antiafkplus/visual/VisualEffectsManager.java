@@ -405,7 +405,7 @@ public class VisualEffectsManager implements Listener {
         }
 
         long afkStartMs = (plugin.getAfkManager() != null)
-                ? plugin.getAfkManager().getAFKDetectionTime(player)
+                ? plugin.getAfkManager().getAFKStartTime(player)
                 : 0L;
         String timeStr = (afkStartMs > 0)
                 ? formatDuration(System.currentTimeMillis() - afkStartMs)

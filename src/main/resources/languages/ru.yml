@@ -30,6 +30,10 @@ messages:
   manual-afk-title-off: "&aВы больше не AFK"
   manual-afk-subtitle-off: "&7С возвращением!"
 
+  # Shown when the plugin marks a player AFK (auto-afk-titles in config.yml)
+  auto-afk-title: "&eВы теперь AFK"
+  auto-afk-subtitle: "&7Двигайтесь, чтобы вернуться"
+
   # /afk list
   afk-list-header: "&6Игроки AFK в данный момент:"
   afk-list-empty: "&7Нет игроков AFK в данный момент."

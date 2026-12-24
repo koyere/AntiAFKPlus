@@ -1,5 +1,5 @@
 # ===============================================================================
-#                        AntiAFKPlus v3.3.1 Premium
+#                        AntiAFKPlus v3.3.2 Premium
 #                           Configuration File
 # ===============================================================================
 #
@@ -9,7 +9,7 @@
 # ===============================================================================
 
 # Configuration version (DO NOT MODIFY)
-version: "3.3.1"
+version: "3.3.2"
 
 # ===============================================================================
 #  MODULE SYSTEM
@@ -341,6 +341,12 @@ log-afk-state-changes: true
 # manual-afk-subtitle-on, manual-afk-title-off and manual-afk-subtitle-off.
 afk-command-titles: true
 
+# Large on-screen title/subtitle shown to a player when the plugin marks them AFK
+# (inactivity, pattern detection, AFK action, exempt world or region). Players who
+# use /afk get the titles above instead. Shown once, when the player becomes AFK.
+# Texts: auto-afk-title and auto-afk-subtitle in languages/<lang>.yml.
+auto-afk-titles: false
+
 # ===============================================================================
 #  NIGHT SKIPPING
 # ===============================================================================
@@ -361,6 +367,11 @@ movement-detection-settings:
   jump-spam-threshold-ms: 1000     # ms between jumps to detect spam
   max-jumps-per-period: 10         # max jumps before flagging as spam
   jump-reset-period-ms: 30000      # reset jump counter after this period
+  # Players standing among many mobs (e.g. inside a chicken pen) get pushed around without
+  # touching the keyboard. When at least this many mobs are touching a player who is not
+  # moving the camera or pressing movement keys, those pushes do not count as activity.
+  # Not applied in water, while swimming, gliding, flying or riding. 0 = off.
+  mob-push-min-entities: 3
 
 # ===============================================================================
 #  ACTIVITY SCORING WEIGHTS

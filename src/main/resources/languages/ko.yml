@@ -30,6 +30,10 @@ messages:
   manual-afk-title-off: "&a자리 비움이 해제되었습니다"
   manual-afk-subtitle-off: "&7돌아오신 것을 환영합니다!"
 
+  # Shown when the plugin marks a player AFK (auto-afk-titles in config.yml)
+  auto-afk-title: "&e자리 비움 상태입니다"
+  auto-afk-subtitle: "&7움직여서 돌아오기"
+
   # /afk list
   afk-list-header: "&6현재 자리 비움 플레이어:"
   afk-list-empty: "&7현재 자리 비움 플레이어가 없습니다."

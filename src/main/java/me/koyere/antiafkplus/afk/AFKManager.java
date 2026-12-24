@@ -55,6 +55,8 @@ public class AFKManager {
     // v3.3.1: what put each player into manual AFK, used only for console log lines.
     private final Map<UUID, String> manualAfkLogLabels = new HashMap<>();
     private static final String LOG_SOURCE_API = "API";
+    /** Log label used by the /afk command; also tells markAsAFKInternal not to send the auto-AFK title. */
+    public static final String LOG_SOURCE_AFK_COMMAND = "/afk command";
 
     // Enhanced tracking for v2.0
     private final Map<UUID, Long> afkDetectionTimes = new HashMap<>(); // When player was first detected as AFK
@@ -1714,13 +1716,23 @@ public class AFKManager {
         warningsSent.remove(uuid);
         sleepIgnoreHandler.update(player);
 
-        String afkBroadcastMessage = plugin.getConfigManager().getMessagePlayerNowAFK()
-                .replace("{player}", player.getName());
+        // v3.3.2 FIX: announce only the moment the player actually becomes AFK. A player who was
+        // already AFK (auto-detected, then switched to manual by MARK_AFK_ONLY, an exempt world,
+        // an afk-allowed region or a refresh) used to be announced a second time.
+        if (!wasAlreadyAFK) {
+            String afkBroadcastMessage = plugin.getConfigManager().getMessagePlayerNowAFK()
+                    .replace("{player}", player.getName());
 
-        if(plugin.getConfigManager().shouldBroadcastAFKStateChanges()
-                && afkBroadcastMessage != null && !afkBroadcastMessage.trim().isEmpty()){
-            for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-                onlinePlayer.sendMessage(afkBroadcastMessage);
+            if(plugin.getConfigManager().shouldBroadcastAFKStateChanges()
+                    && afkBroadcastMessage != null && !afkBroadcastMessage.trim().isEmpty()){
+                for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
+                    onlinePlayer.sendMessage(afkBroadcastMessage);
+                }
+            }
+
+            // /afk shows its own titles (afk-command-titles); every other cause can show these.
+            if (!LOG_SOURCE_AFK_COMMAND.equals(logLabel)) {
+                sendAutoAFKTitle(player);
             }
         }
         if (wasAlreadyAFK) {
@@ -1730,6 +1742,41 @@ public class AFKManager {
             AFKLogger.logActivity(player.getName() + " AFK state updated (" + logLabel + ").");
         } else {
             AFKLogger.logAFKEnter(player, logLabel);
+        }
+    }
+
+    /**
+     * Shows the {@code auto-afk-title}/{@code auto-afk-subtitle} title to a player the plugin just
+     * marked AFK, when {@code auto-afk-titles} is enabled. Nothing is sent when both texts are
+     * blank. Runs on the player's own thread (Folia-safe) and never lets an error escape into the
+     * AFK check loop.
+     */
+    private void sendAutoAFKTitle(Player player) {
+        try {
+            if (player == null || !plugin.getConfigManager().isAutoAfkTitlesEnabled()) {
+                return;
+            }
+            String title = plugin.getConfigManager().getMessage("auto-afk-title", "&eYou are now AFK");
+            String subtitle = plugin.getConfigManager().getMessage("auto-afk-subtitle", "&7Move to return");
+            boolean noTitle = title == null || title.trim().isEmpty();
+            boolean noSubtitle = subtitle == null || subtitle.trim().isEmpty();
+            if (noTitle && noSubtitle) {
+                return;
+            }
+            String finalTitle = noTitle ? "" : title;
+            String finalSubtitle = noSubtitle ? "" : subtitle;
+            plugin.getPlatformScheduler().runTaskForEntity(player, () -> {
+                try {
+                    if (player.isOnline()) {
+                        player.sendTitle(finalTitle, finalSubtitle, 10, 70, 20);
+                    }
+                } catch (Exception e) {
+                    AFKLogger.logActivity("Could not send AFK title to " + player.getName() + ": " + e.getMessage());
+                }
+            });
+        } catch (Exception e) {
+            AFKLogger.logActivity("Could not schedule AFK title for "
+                    + (player != null ? player.getName() : "unknown") + ": " + e.getMessage());
         }
     }
 
@@ -1869,6 +1916,11 @@ public class AFKManager {
             stageMarkedAfk.remove(uuid);
             manualAfkStartTimes.remove(uuid);
             boolean wasGenerallyAfk = afkPlayers.contains(uuid);
+            // v3.3.2: the player leaves AFK below (unmarkAsAFKInternal), so drop the detection
+            // time too. Left behind, it went stale and made the next /afk session report the
+            // time of an older AFK session.
+            afkDetectionTimes.remove(uuid);
+            afkDetectionReasons.remove(uuid);
 
             if (wasGenerallyAfk || wasManuallyAfk) {
                 PlayerAFKStateChangeEvent.AFKState fromState = wasManuallyAfk ?
@@ -2144,6 +2196,30 @@ public class AFKManager {
 
     public long getAFKDetectionTime(Player player) {
         return afkDetectionTimes.getOrDefault(player.getUniqueId(), 0L);
+    }
+
+    /**
+     * When the player's current AFK period started, whatever put them there: automatic detection,
+     * {@code /afk}, an AFK action or the API. Uses the earliest known start when both are recorded
+     * (e.g. auto-detected, then switched to manual by {@code MARK_AFK_ONLY}).
+     *
+     * @return epoch millis, or 0 when the player is not AFK or no start time is known
+     */
+    public long getAFKStartTime(Player player) {
+        if (player == null) {
+            return 0L;
+        }
+        UUID uuid = player.getUniqueId();
+        if (!afkPlayers.contains(uuid)) {
+            return 0L;
+        }
+        long detected = afkDetectionTimes.getOrDefault(uuid, 0L);
+        Long manual = manualAfkStartTimes.get(uuid);
+        long manualStart = manual != null ? manual : 0L;
+        if (detected > 0L && manualStart > 0L) {
+            return Math.min(detected, manualStart);
+        }
+        return Math.max(detected, manualStart);
     }
 
     public PlayerActivityData getPlayerActivityData(Player player) {

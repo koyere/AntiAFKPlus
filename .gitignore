@@ -37,13 +37,10 @@ build/
 ### Mac OS ###
 .DS_Store
 
-### Claude Code ###
-.claude/
-CLAUDE.md
+### Local docs ###
 REFACTOR_API.md
 MULTI_SERVER_DOCUMENTATION.md
 Roadmap.md
 NOTIFICATION_CONTROL.md
 TODO_v3.md
 Refactor_Fix.md
-AGENTS.md

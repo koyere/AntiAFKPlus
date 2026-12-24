@@ -68,6 +68,16 @@ public class MovementListener implements Listener {
     // the landing/gravity movement that follows must not unmark the manual AFK.
     private final Map<UUID, Long> pluginTeleportSettleUntil = new ConcurrentHashMap<>();
 
+    // v3.3.2: Mob-crowd push detection. A player standing among many mobs (e.g. inside
+    // a chicken pen) is constantly pushed around by them. Those pushes move the player
+    // without any input and used to count as activity, keeping AFK players active forever.
+    // The result of the (cheap) nearby-entity lookup is cached briefly per player.
+    private final Map<UUID, MobCrowdCheck> mobCrowdCache = new ConcurrentHashMap<>();
+    private static final long MOB_CROWD_CACHE_MS = 500L;
+    private static final double MOB_CROWD_MARGIN = 0.2;
+    private volatile int mobPushMinEntities = 3;
+    private volatile boolean mobCrowdErrorLogged = false;
+
     // Configuration thresholds for micro-movement detection (loaded from config)
     private double microMovementThreshold = 0.1;
     private double headRotationThreshold = 5.0;
@@ -96,7 +106,9 @@ public class MovementListener implements Listener {
             this.jumpSpamThreshold = plugin.getConfigManager().getJumpSpamThreshold();
             this.maxJumpsPerPeriod = plugin.getConfigManager().getMaxJumpsPerPeriod();
             this.jumpResetPeriod = plugin.getConfigManager().getJumpResetPeriod();
+            this.mobPushMinEntities = plugin.getConfigManager().getMobPushMinEntities();
         }
+        mobCrowdCache.clear();
     }
 
     private AFKManager getAfkManager() {
@@ -217,6 +229,24 @@ public class MovementListener implements Listener {
         // v2.4 NEW: Detect if movement is from manual keystroke or automatic (water current)
         KeystrokeSignal keystrokeSignal = detectManualKeystroke(player, event);
         boolean isManualKeystroke = keystrokeSignal.appearsManual();
+        boolean confirmedManualKeystroke = keystrokeSignal.confirmedManual();
+
+        // v3.3.2 FIX: Mob-crowd push bypass prevention (e.g. standing in a chicken pen).
+        // When the player did not rotate the camera, holds no movement key (1.21.3+) and is
+        // being touched by enough mobs, the positional movement comes from mob collisions,
+        // not from the player. It no longer counts as movement activity and no longer
+        // refreshes the keystroke timestamp, so both the AFK timer and the PatternDetector
+        // (confined space, keystroke timeout) work as they do for a player standing still.
+        // Head rotation, jumps and swim/fly state changes below are untouched and still
+        // count as activity. Water, swimming, gliding, flying and riptide are excluded
+        // inside isBeingPushedByMobs() so the existing pool/water logic stays unchanged.
+        if (!headRotation
+                && (significantMovement || isManualKeystroke || confirmedManualKeystroke)
+                && isBeingPushedByMobs(player)) {
+            significantMovement = false;
+            isManualKeystroke = false;
+            confirmedManualKeystroke = false;
+        }
 
         // Update location data for pattern detection
         updatePlayerLocationData(player, event);
@@ -268,7 +298,7 @@ public class MovementListener implements Listener {
             // a small AFK pool can trigger that heuristic on its own every second, which
             // previously kept re-arming PatternDetector's activity grace period forever
             // and prevented confined-space/water-circle detection from ever running.
-            if (keystrokeSignal.confirmedManual()) {
+            if (confirmedManualKeystroke) {
                 updateLastKeystrokeTime(player);
             }
         }
@@ -518,6 +548,83 @@ public class MovementListener implements Listener {
         }
 
         return false;
+    }
+
+    /**
+     * Reports whether the player's current movement is most likely caused by mobs pushing them
+     * (for example a player standing inside a crowded chicken pen) rather than by the player.
+     *
+     * <p>Returns {@code true} only when all of these hold:</p>
+     * <ul>
+     *   <li>the feature is enabled ({@code movement-detection-settings.mob-push-min-entities} &gt; 0);</li>
+     *   <li>the player is not in water, swimming, gliding, flying or using riptide. Those cases have
+     *       their own dedicated detection and are left exactly as they were;</li>
+     *   <li>on 1.21.3+ servers, the player is not holding any movement key (W/A/S/D, jump, sneak);</li>
+     *   <li>at least the configured number of collidable mobs are touching the player.</li>
+     * </ul>
+     *
+     * <p>Head rotation is checked by the caller. Requiring touching mobs keeps the rule away from
+     * normal walking, including clients that do not report key input while on foot (older clients
+     * through ViaVersion, some Bedrock setups). Any failure returns {@code false}, which keeps the
+     * previous behaviour (movement counts as activity).</p>
+     */
+    private boolean isBeingPushedByMobs(Player player) {
+        int minEntities = this.mobPushMinEntities;
+        if (minEntities <= 0) {
+            return false;
+        }
+        try {
+            if (player.isInWater() || player.isSwimming() || player.isGliding()
+                    || player.isFlying() || player.isRiptiding()) {
+                return false;
+            }
+            // A held movement key means the player is moving on purpose (1.21.3+ only;
+            // always false on older servers, where the mob count alone decides).
+            if (PlayerInputUtil.hasActiveMovementInput(player)) {
+                return false;
+            }
+
+            UUID uuid = player.getUniqueId();
+            long now = System.currentTimeMillis();
+            MobCrowdCheck cached = mobCrowdCache.get(uuid);
+            if (cached != null && (now - cached.checkedAt()) < MOB_CROWD_CACHE_MS) {
+                return cached.crowded();
+            }
+
+            org.bukkit.util.BoundingBox box = player.getBoundingBox()
+                    .expand(MOB_CROWD_MARGIN, 0.0, MOB_CROWD_MARGIN);
+            int touching = player.getWorld().getNearbyEntities(box, MovementListener::isPushingMob).size();
+            boolean crowded = touching >= minEntities;
+            mobCrowdCache.put(uuid, new MobCrowdCheck(now, crowded));
+
+            if (crowded) {
+                AntiAFKPlus plugin = AntiAFKPlus.getInstance();
+                if (plugin != null && plugin.getConfigManager() != null
+                        && plugin.getConfigManager().isDebugEnabled()) {
+                    plugin.getLogger().info("[DEBUG_MobPush] " + player.getName() + ": " + touching
+                            + " mobs touching, movement not counted as activity");
+                }
+            }
+            return crowded;
+        } catch (Exception | LinkageError e) {
+            if (!mobCrowdErrorLogged) {
+                mobCrowdErrorLogged = true;
+                AntiAFKPlus plugin = AntiAFKPlus.getInstance();
+                if (plugin != null) {
+                    plugin.getLogger().warning("Mob push check failed, movement is counted as activity as before: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+            return false;
+        }
+    }
+
+    private static boolean isPushingMob(org.bukkit.entity.Entity entity) {
+        return entity instanceof org.bukkit.entity.Mob mob && mob.isValid() && mob.isCollidable();
+    }
+
+    /** Cached result of {@link #isBeingPushedByMobs(Player)}. */
+    private record MobCrowdCheck(long checkedAt, boolean crowded) {
     }
 
     private boolean detectSwimStateChange(Player player) {
@@ -988,6 +1095,7 @@ public class MovementListener implements Listener {
         lastAnyInteractTime.remove(uuid);
         lastDoorToggleContext.remove(uuid);
         pluginTeleportSettleUntil.remove(uuid);
+        mobCrowdCache.remove(uuid);
     }
 
     private void updateLastMovementTimestamp(Player player) {
